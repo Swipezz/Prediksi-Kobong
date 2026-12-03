@@ -435,37 +435,55 @@ scale_pos_weight (XGBoost/LightGBM) = n0 / n1 = 9,007
 ### 6.1 Model 1 — Baseline Model
 
 #### 6.1.1 Deskripsi Model  **[M]**
-**Nama Model:** Decision Tree Classifier (`sklearn.tree.DecisionTreeClassifier`)  
+**Nama Model:** Decision Tree Classifier (sklearn.tree.DecisionTreeClassifier)
 **Teori Singkat:**  
-Decision Tree mempartisi ruang fitur secara rekursif menjadi wilayah-wilayah persegi panjang (*axis-aligned*) berdasarkan ambang batas fitur yang paling menurunkan ketidakmurnian (*impurity*, seperti Gini impurity) pada setiap percabangan hingga mencapai kriteria berhenti.  
+Decision Tree merupakan algoritma supervised learning yang melakukan pemisahan data secara rekursif berdasarkan nilai fitur tertentu untuk membentuk struktur pohon keputusan. Setiap percabangan menggunakan aturan ambang (threshold) pada satu fitur, seperti x_j <= threshold, untuk membagi data menjadi kelompok yang lebih homogen berdasarkan kelas target.
+
+Pada penelitian ini, Decision Tree menggunakan kriteria Gini Impurity untuk menentukan pemisahan terbaik pada setiap node. Proses tersebut berlangsung hingga memenuhi kondisi penghentian pohon.
 **Alasan Pemilihan:**  
-Dipilih sebagai model *baseline* non-parametrik yang cepat dilatih, langsung menangkap batas ambang variabel iklim/riwayat *hotspot* tanpa asumsi linearitas, serta mudah ditelusuri aturan keputusannya sebelum beralih ke model yang lebih kompleks.
+Decision Tree dipilih sebagai model baseline karena memiliki proses pelatihan yang relatif cepat, mampu menangkap hubungan non-linear antara variabel cuaca dan kejadian hotspot, serta tidak memerlukan asumsi hubungan linear antara fitur dan target. Selain itu, struktur pohon memungkinkan interpretasi aturan keputusan sehingga dapat digunakan sebagai pembanding terhadap model lanjutan seperti SVM dan Multi-Layer Perceptron (MLP).
 
 #### 6.1.2 Hypothesis Space & Inductive Bias  **[M]**
 
-- **Model family / arsitektur:** Pohon keputusan biner tunggal (*single axis-aligned decision tree*)
-- **Hypothesis space:** Himpunan fungsi *step-wise* / *piecewise-constant* yang dibentuk oleh batas pemisah tegak lurus terhadap sumbu fitur (`x_j <= threshold`)
-- **Inductive bias / asumsi:** Hubungan fitur-target dapat direpresentasikan lewat aturan ambang bertingkat pada fitur-fitur individual, serta preferensi pemisahan lokal yang meminimalkan *impurity* di tiap node
-- **Implikasi terhadap dataset Anda:** Cocok untuk menangkap ambang kekeringan atau jumlah *hotspot* historis secara langsung, namun pohon penuh tanpa batas kedalaman cenderung menghafal pola lokal pada data latih (`2019–2022`) dan menurunkan *PR-AUC* saat diuji ke tahun validasi (`2023`).
+- **Model family / arsitektur:** Pohon keputusan biner tunggal (single axis-aligned decision tree).
+- **Hypothesis space:** Himpunan fungsi klasifikasi berbentuk piecewise-constant yang membagi ruang fitur melalui aturan ambang pada masing-masing fitur.
+- **Inductive bias / asumsi:** Model mengasumsikan bahwa hubungan antara fitur dan target dapat direpresentasikan melalui serangkaian aturan keputusan berbasis ambang. Pemilihan percabangan dilakukan berdasarkan penurunan impurity pada setiap node.
+- **Implikasi terhadap dataset Anda:** Decision Tree dapat menangkap pola ambang pada variabel cuaca dan riwayat hotspot tanpa memerlukan transformasi fitur yang kompleks. Namun, pohon yang tumbuh tanpa pembatasan kedalaman berpotensi mempelajari pola yang terlalu spesifik pada data latih sehingga kemampuan generalisasi terhadap data tahun 2023 dapat menurun.
 #### 6.1.3 Implementasi (Ringkas)  **[M]**
+Implementasi dilakukan menggunakan DecisionTreeClassifier dari Scikit-learn. Dataset pelatihan menggunakan 8.586 sampel dengan 28 fitur, sedangkan validation set menggunakan 2.148 sampel.
+
+Pembobotan kelas (class_weight) diterapkan untuk menangani ketidakseimbangan distribusi target antara kelas negatif dan positif.
 ```python
 from sklearn.tree import DecisionTreeClassifier
 
-cw_dict = {0: class_weights_info["0"], 1: class_weights_info["1"]}
-dt_baseline = DecisionTreeClassifier(class_weight=cw_dict, random_state=42)
+cw_dict = {
+    0: class_weights_info["0"],
+    1: class_weights_info["1"]
+}
+
+dt_baseline = DecisionTreeClassifier(
+    class_weight=cw_dict,
+    random_state=42
+)
+
 dt_baseline.fit(X_train, y_train)
 
 y_val_pred = dt_baseline.predict(X_val)
-y_val_proba = dt_baseline.predict_proba(X_val)[:, 1]y_pred_baseline = model_baseline.predict(X_test)
+y_val_proba = dt_baseline.predict_proba(X_val)[:, 1]
 ```
+
+Model juga dilatih menggunakan skenario ablation dengan menghilangkan empat fitur riwayat hotspot, yaitu hs_count, hs_count_7d, hs_count_30d, dan hs_days_since_last. Dengan demikian, skenario ablation hanya menggunakan 24 fitur cuaca.
 
 #### 6.1.4 Optimization: Objective, Hyperparameter & Regularisasi  **[O]**
 
-Objective/loss yang dioptimalkan: Gini impurity terbobot kelas (class_weight) pada tiap percabangan pohon.  
+Pemilihan percabangan dilakukan dengan mencari pemisahan yang menghasilkan penurunan impurity terbesar. Pada implementasi ini, pembobotan kelas diterapkan melalui class_weight sehingga kontribusi masing-masing kelas diperhitungkan dalam proses pembentukan pohon.
 **Parameter yang digunakan:**
 ```
 - criterion: 'gini'
-- class_weight: {0: 0.5555124223602484, 1: 5.003496503496503}
+- class_weight: {
+    0: 0.5555124223602484,
+    1: 5.003496503496503
+  }
 - max_depth: None (default)
 - min_samples_split: 2 (default)
 - min_samples_leaf: 1 (default)
@@ -475,11 +493,34 @@ Objective/loss yang dioptimalkan: Gini impurity terbobot kelas (class_weight) pa
 #### 6.1.5 Hasil Awal  **[O → P]**
 
 **Evaluasi pada Validation Set (Tahun 2023 — 2.148 sampel) menghasilkan performa berikut:**
-Skenario Full (28 Fitur): Accuracy = 0,8599 | Precision = 0,6757 | Recall = 0,6194 | F1-Score = 0,6463 | PR-AUC = 0,4972 | ROC-AUC = 0,7710 (waktu latih 0,257 detik; Confusion Matrix: TN=1572, FP=132, FN=169, TP=275).
 
-Skenario Ablation (Cuaca Saja - 24 Fitur tanpa hs_*): Accuracy = 0,8198 | Precision = 0,5707 | Recall = 0,5180 | F1-Score = 0,5431 | PR-AUC = 0,3953 | ROC-AUC = 0,7082 (waktu latih 0,150 detik).
+Skenario Full (28 Fitur): 
 
-Analisis Awal: Meskipun Accuracy tampak tinggi karena dominasi kelas negatif (79,3%), skor PR-AUC (0,4972) masih rendah akibat batas keputusan pohon yang kaku (overfitting pada data latih).
+Accuracy = 0,8599 | Precision = 0,6757 | Recall = 0,6194 | F1-Score = 0,6463 | PR-AUC = 0,4972 | ROC-AUC = 0,7710.
+
+Waktu pelatihan = 0,257 detik.
+
+Confusion Matrix:
+| | Prediksi Negatif | Prediksi Positif |
+| :--- | :---: | :---: |
+| **Aktual Negatif** | 1.572 (TN) | 132 (FP) |
+| **Aktual Positif** | 169 (FN) | 275 (TP) |
+
+Skenario Ablation (Cuaca Saja - 24 Fitur tanpa hs_*): 
+
+Accuracy = 0,8198 | Precision = 0,5707 | Recall = 0,5180 | F1-Score = 0,5431 | PR-AUC = 0,3953 | ROC-AUC = 0,7082.
+
+Waktu pelatihan = 0,150 detik.
+
+Analisis Awal: 
+
+Pada skenario Full, Decision Tree menghasilkan Accuracy sebesar 0,8599 dan F1-Score sebesar 0,6463. Nilai Precision sebesar 0,6757 menunjukkan bahwa sebagian besar prediksi positif model sesuai dengan kejadian hotspot aktual, sedangkan Recall sebesar 0,6194 menunjukkan bahwa model berhasil mengidentifikasi 61,94% dari seluruh sampel positif pada validation set.
+
+Meskipun Accuracy mencapai 85,99%, nilai tersebut perlu diinterpretasikan dengan mempertimbangkan distribusi kelas yang tidak seimbang. Dari total 2.148 sampel validasi, terdapat 1.704 sampel kelas negatif dan 444 sampel kelas positif. Oleh karena itu, PR-AUC sebesar 0,4972 menjadi metrik penting untuk mengevaluasi kemampuan model dalam mengidentifikasi kelas positif.
+
+Pada skenario ablation, penghilangan empat fitur riwayat hotspot menyebabkan penurunan PR-AUC dari 0,4972 menjadi 0,3953. F1-Score juga menurun dari 0,6463 menjadi 0,5431. Hasil tersebut menunjukkan bahwa fitur riwayat hotspot memberikan kontribusi terhadap kemampuan Decision Tree dalam mengenali kejadian hotspot.
+
+Secara keseluruhan, Decision Tree berhasil digunakan sebagai baseline dengan waktu pelatihan yang sangat singkat. Namun, nilai PR-AUC dan ROC-AUC yang masih terbatas menunjukkan adanya ruang peningkatan dalam kemampuan pemisahan kelas. Hasil ini menjadi dasar untuk membandingkan performa Decision Tree dengan model lanjutan, yaitu SVM RBF dan MLP.
 
 ---
 
@@ -487,77 +528,136 @@ Analisis Awal: Meskipun Accuracy tampak tinggi karena dominasi kelas negatif (79
 
 #### 6.2.1 Deskripsi Model  **[M]**
 
-**Nama Model:** Support Vector Machine (Kernel RBF) dengan Kalibrasi 5-Fold Cross-Validation (CalibratedClassifierCV)  
+**Nama Model:** Support Vector Machine (SVM) dengan Kernel Radial Basis Function (RBF) dan Kalibrasi Probabilitas 5-Fold Cross-Validation (sklearn.svm.SVC dan CalibratedClassifierCV).
 **Teori Singkat:**  
-Support Vector Machine (SVM) mencari hyperplane pemisah dengan margin geometris terbesar antara kelas aman (0) dan kelas rawan kebakaran (1). Dengan menggunakan kernel Radial Basis Function (RBF), data 28 dimensi dipetakan secara implisit ke ruang berdimensi tinggi sehingga pola interaksi non-linear antar-variabel cuaca dan riwayat titik api dapat dipisahkan secara halus. Keluaran jarak margin kemudian dikalibrasi menjadi probabilitas terkalibrasi melalui 5-Fold Cross-Validation (Platt scaling).
+Support Vector Machine (SVM) merupakan algoritma supervised learning yang mencari hyperplane optimal untuk memisahkan dua kelas dengan memaksimalkan margin geometris antarkelas. Pada penelitian ini, SVM menggunakan kernel Radial Basis Function (RBF) untuk memetakan data ke ruang fitur berdimensi lebih tinggi sehingga mampu menangkap hubungan non-linear antara variabel cuaca, riwayat hotspot, dan kejadian hotspot.
+
+Model SVM dikombinasikan dengan CalibratedClassifierCV menggunakan 5-Fold Cross-Validation dengan metode kalibrasi sigmoid (Platt scaling). Proses ini mengubah skor keputusan SVM menjadi estimasi probabilitas kelas yang dapat digunakan untuk mengevaluasi tingkat risiko kejadian hotspot.
 
 **Alasan Pemilihan:**  
-Dipilih sebagai model Advanced ML karena unggul dalam memodelkan batas keputusan non-linear yang mulus pada dataset tabular berukuran menengah (8.586 baris latih) yang telah melalui proses StandardScaler, serta memberikan peringkat probabilitas risiko yang jauh lebih stabil dibanding pohon keputusan tunggal.
+SVM RBF dipilih sebagai model Advanced ML untuk mengevaluasi kemampuan pemisahan kelas non-linear yang lebih kompleks dibandingkan Decision Tree. Kernel RBF memungkinkan model mempertimbangkan interaksi antarfitur secara simultan, sedangkan kalibrasi probabilitas memungkinkan hasil prediksi digunakan dalam pemeringkatan risiko berdasarkan PR-AUC dan ROC-AUC.
 
 **Keunggulan:**
-- Mampu menangkap interaksi non-linear kompleks antar-variabel meteorologi dan riwayat hotspot dengan generalisasi margin yang kuat.
+- Mampu menangkap pola hubungan non-linear antara variabel meteorologi dan riwayat hotspot melalui kernel RBF.
 
-- Tidak mudah terjebak pada partisi kaku satu variabel sehingga menghasilkan PR-AUC (0,7569) dan ROC-AUC (0,9190) yang jauh melampaui baseline.
+- Menghasilkan kemampuan pemeringkatan probabilitas yang lebih baik dibandingkan Decision Tree baseline, dengan PR-AUC sebesar 0,7569 dan ROC-AUC sebesar 0,9190 pada evaluasi awal.
+
+- Penggunaan pembobotan kelas membantu menangani ketidakseimbangan distribusi kelas positif dan negatif.
 
 **Kelemahan:**
-- Komputasi lebih lambat dibanding Decision Tree (membutuhkan 8,19 detik untuk pelatihan 5-fold).
+- Waktu pelatihan relatif lebih lama dibandingkan Decision Tree, yaitu 8,19 detik pada eksperimen awal.
 
-- Probabilitas hasil kalibrasi pada skema 5-fold terpengaruh oleh prevalensi kelas positif data latih (10,0%), sehingga pada ambang keputusan bawaan 0,50 belum menghasilkan prediksi positif tanpa penyesuaian threshold.
+- Sensitif terhadap pemilihan hyperparameter, khususnya C dan gamma.
 
 #### 6.2.2 Hypothesis Space & Inductive Bias  **[M]**
 
-- **Model family / arsitektur:** Model berbasis kernel non-linear (Kernelized Maximum-Margin Classifier dengan 5-Fold Platt Calibration).
-- **Hypothesis space:** Kombinasi linear fungsi basis Gaussian (RBF) yang berpusat pada support vectors di dalam ruang fitur terstandar 28 dimensi.
-- **Inductive bias / asumsi:** Mengasumsikan smoothness (kemulusan lokal), yakni dua hari pengamatan dengan vektor kondisi cuaca dan riwayat hotspot yang berdekatan secara Euclidean dalam ruang terstandar memiliki tingkat risiko kebakaran yang serupa.
-- **Perbandingan dengan baseline:** Jika Decision Tree hanya memotong ruang secara patah-patah sejajar sumbu koordinat (axis-aligned), SVM RBF membentuk batas keputusan lengkung yang halus dan mempertimbangkan seluruh fitur secara simultan, sehingga meningkatkan PR-AUC dari 0,4972 menjadi 0,7569 (+0,2597).
+- **Model family / arsitektur:** Kernelized Maximum-Margin Classifier menggunakan Radial Basis Function (RBF) dengan kalibrasi probabilitas melalui 5-Fold Cross-Validation.
+- **Hypothesis space:** Himpunan fungsi keputusan non-linear yang dibentuk melalui kombinasi fungsi kernel Gaussian terhadap support vectors pada ruang fitur masukan.
+- **Inductive bias / asumsi:** Model mengasumsikan bahwa observasi dengan karakteristik fitur yang berdekatan dalam ruang fitur memiliki kecenderungan pola kelas yang serupa. Kernel RBF memberikan fleksibilitas dalam membentuk batas keputusan non-linear berdasarkan kemiripan antarobservasi.
+- **Perbandingan dengan baseline:** Perbandingan dengan baseline: Pada eksperimen awal, SVM RBF menghasilkan peningkatan PR-AUC dari 0,4972 menjadi 0,7569, atau meningkat sebesar 0,2597 dibandingkan Decision Tree. Hasil ini menunjukkan peningkatan kemampuan pemeringkatan probabilitas kelas positif, meskipun threshold klasifikasi awal masih belum optimal.
 
 #### 6.2.3 Implementasi (Ringkas)  **[M]**
+Implementasi awal dilakukan menggunakan SVC dengan kernel RBF dan pembobotan kelas (class_weight). Model kemudian dibungkus menggunakan CalibratedClassifierCV dengan 5-Fold Cross-Validation untuk menghasilkan probabilitas prediksi.
+
+**Implementasi Model Awal:**
 ```python
-from sklearn.calibration import CalibratedClassifierCV
 from sklearn.svm import SVC
+from sklearn.calibration import CalibratedClassifierCV
 
 base_svc = SVC(
     kernel="rbf",
     class_weight=cw_dict,
     random_state=42
 )
-svm_5fold = CalibratedClassifierCV(base_svc, cv=5, ensemble=False)
+
+svm_5fold = CalibratedClassifierCV(
+    base_svc,
+    cv=5,
+    ensemble=False
+)
+
 svm_5fold.fit(X_train, y_train)
 
-y_val_pred_svm = svm_5fold.predict(X_val)
-y_val_proba_svm = svm_5fold.predict_proba(X_val)[:, 1]
+y_val_pred = svm_5fold.predict(X_val)
+y_val_proba = svm_5fold.predict_proba(X_val)[:, 1]
 ```
+
+**Implementasi Hyperparameter Tuning:**
+
+Pada tahap optimasi, dilakukan pencarian kombinasi parameter C dan gamma menggunakan Stratified 5-Fold Cross-Validation.
+```python
+from sklearn.model_selection import StratifiedKFold
+from sklearn.svm import SVC
+
+skf = StratifiedKFold(
+    n_splits=5,
+    shuffle=True,
+    random_state=42
+)
+
+C_grid = [0.5, 1.0, 5.0]
+gamma_grid = ["scale", 0.01, 0.05]
+```
+Setiap kombinasi parameter dievaluasi menggunakan PR-AUC berdasarkan decision_function pada masing-masing fold. Kombinasi dengan rata-rata PR-AUC tertinggi dipilih sebagai parameter terbaik.
+
+**Implementasi Threshold Optimization:**
+
+Setelah memperoleh parameter terbaik, dilakukan optimasi threshold menggunakan probabilitas Out-of-Fold (OOF) pada data training.
+```python
+best_th = 0.50
+best_oof_f1 = -1.0
+
+for th in np.arange(0.10, 0.51, 0.02):
+    f1_val = f1_score(
+        y_train,
+        (oof_proba >= th).astype(int),
+        zero_division=0
+    )
+
+    if f1_val > best_oof_f1:
+        best_oof_f1 = f1_val
+        best_th = round(float(th), 2)
+```
+Probabilitas OOF diperoleh melalui proses kalibrasi pada setiap fold training. Model final kemudian dilatih menggunakan konfigurasi terbaik dengan 5-Fold Calibration.
 
 #### 6.2.4 Optimization: Hyperparameter Tuning  **[O]**
 
-**Parameter yang digunakan:**
-```
-- kernel: 'rbf'
-- C (regularization): 1.0 (default desain awal Minggu 3)
-- gamma: 'scale' (1 / (n_features * X.var()))
-- class_weight: {0: 0.5555, 1: 5.0035}
-- cv_calibration: 5-Fold Cross-Validation (method='sigmoid')
-- random_state: 42
-```
+Optimasi model SVM RBF dilakukan melalui pencarian kombinasi hyperparameter menggunakan Stratified 5-Fold Cross-Validation. Parameter yang dioptimasi adalah C dan gamma. Parameter C mengatur tingkat regularisasi terhadap kesalahan klasifikasi, sedangkan gamma mengatur jangkauan pengaruh setiap data pada kernel RBF.
 
-**Hyperparameter Tuning (WAJIB minimal 1 metode sederhana):**
-- Metode: Grid Search berbasis validasi deret waktu / 5-Fold CV serta Decision Threshold Optimization pada kurva Precision-Recall.
-- Search space: C $\in \{0.1, 1.0, 10.0, 50.0\}$, gamma $\in \{\text{'scale'}, 0.01, 0.05, 0.1\}$, serta ambang keputusan $\tau \in [0.10, 0.50]$.
-- Skema validasi: Evaluasi pada Validation Set tahun 2023 (2.148 sampel) tanpa menyentuh Test Set 2024.
-- Best parameters: kernel='rbf', C=1.0, gamma='scale', cv=5.
-- Skor validasi sebelum vs sesudah tuning: Pada konfigurasi awal (threshold = 0,50), PR-AUC = 0,7569 dan ROC-AUC = 0,9190, namun Precision/Recall masih 0,0000 karena probabilitas terkalibrasi berada di bawah 0,50; penyesuaian threshold optimal dan tuning C/gamma dijadwalkan pada tahap Optimization Minggu 4–5 untuk memaksimalkan F1-Score dan Recall.
+Ruang pencarian hyperparameter yang digunakan dalam notebook adalah:
+
+C: [0.5, 1.0, 5.0]
+
+gamma: ['scale', 0.01, 0.05]
+
+Dengan demikian, terdapat sembilan kombinasi hyperparameter yang dievaluasi. Setiap kombinasi diuji menggunakan lima fold dengan pembagian data yang mempertahankan proporsi kelas melalui StratifiedKFold, serta shuffle=True dan random_state=42.
+
+Pemilihan kombinasi terbaik menggunakan metrik Average Precision atau PR-AUC yang dihitung dari decision_function SVM pada setiap fold. Nilai rata-rata PR-AUC dari lima fold digunakan sebagai dasar untuk menentukan kombinasi hyperparameter terbaik.
+
+Setelah kombinasi terbaik diperoleh, dilakukan optimasi classification threshold untuk menentukan batas probabilitas yang digunakan dalam mengklasifikasikan titik api. Proses ini menggunakan prediksi Out-of-Fold (OOF) pada data training. Setiap fold menggunakan CalibratedClassifierCV dengan cv=3 untuk menghasilkan probabilitas prediksi pada bagian data yang tidak digunakan saat pelatihan fold tersebut.
+
+Threshold diuji dari 0.10 hingga 0.50 dengan interval 0.02. Pemilihan threshold dilakukan berdasarkan nilai F1-Score tertinggi pada seluruh prediksi OOF data training. Pendekatan ini bertujuan memperoleh keseimbangan antara Precision dan Recall, khususnya karena klasifikasi titik api memiliki distribusi kelas yang tidak seimbang.
 
 #### 6.2.5 Kontrol Overfitting  **[O]**
-Pengendalian overfitting dilakukan melalui tiga mekanisme: (1) pemaksimalan margin lunak (soft-margin regularization dengan C = 1.0) yang menoleransi outlier cuaca ekstrem tanpa memaksa batas keputusan melengkung berlebihan; (2) parameter gamma='scale' yang menormalisasi lebar kernel terhadap varians 28 fitur terstandar; serta (3) kalibrasi probabilitas menggunakan skema 5-Fold Cross-Validation (CalibratedClassifierCV) agar estimasi probabilitas tidak overfit pada data latih.
+Kontrol overfitting dilakukan melalui penggunaan cross-validation dan pemisahan data training dengan validation. Pada proses pencarian hyperparameter, data training dibagi menjadi lima fold secara stratified. Setiap kombinasi hyperparameter dievaluasi pada fold validasi yang berbeda, sehingga pemilihan parameter tidak hanya bergantung pada satu pembagian data.
+
+Optimasi threshold juga menggunakan prediksi OOF dari data training. Dengan demikian, threshold dipilih berdasarkan prediksi terhadap bagian data yang tidak digunakan secara langsung untuk melatih model pada fold terkait. Proses ini mengurangi risiko pemilihan threshold yang terlalu menyesuaikan diri terhadap prediksi pada data training yang sama.
+
+Setelah hyperparameter dan threshold ditentukan, model akhir dilatih kembali menggunakan seluruh data training. Model tersebut kemudian dievaluasi menggunakan data validation tahun 2023 yang tidak digunakan dalam proses pencarian hyperparameter maupun optimasi threshold.
+
+Perlu diperhatikan bahwa StratifiedKFold yang digunakan dalam notebook menerapkan pengacakan data, bukan pembagian berdasarkan urutan waktu. Oleh karena itu, cross-validation ini berfungsi untuk mengevaluasi kestabilan model pada pembagian fold, sedangkan evaluasi pada data validation tahun 2023 digunakan untuk mengukur performa pada periode waktu yang terpisah.
 
 #### 6.2.6 Hasil Model  **[O → P]**
 
-**Evaluasi pada Validation Set (Tahun 2023 — 2.148 sampel):**
-- Skenario Full (28 Fitur): PR-AUC = 0,7569 | ROC-AUC = 0,9190 | Accuracy = 0,7933 | Precision = 0,0000 | Recall = 0,0000 | F1-Score = 0,0000 (waktu latih 8,19 detik).
+Hasil optimasi model SVM RBF akan dievaluasi menggunakan tiga konfigurasi, yaitu model awal dengan parameter default, model setelah hyperparameter tuning dengan threshold 0.50, serta model setelah hyperparameter tuning dengan threshold optimal hasil prediksi OOF.
 
-- Skenario Ablation (Cuaca Saja - 24 Fitur): PR-AUC = 0,6660 | ROC-AUC = 0,8947 | Accuracy = 0,7933 (waktu latih 10,75 detik).
+Evaluasi dilakukan pada data validation menggunakan metrik Accuracy, Precision, Recall, F1-Score, PR-AUC, dan ROC-AUC. Perbandingan ketiga konfigurasi tersebut digunakan untuk mengetahui pengaruh optimasi hyperparameter dan threshold terhadap kemampuan model dalam mendeteksi titik api.
 
-- Diagnosis: Pemeringkatan probabilitas SVM RBF sangat kuat (ROC-AUC 0,9190, PR-AUC 0,7569), tetapi ambang keputusan 0,50 terlalu tinggi untuk probabilitas terkalibrasi yang dilatih pada distribusi positif 10,0%.
+Model awal SVM RBF menggunakan C=1.0, gamma='scale', dan threshold 0.50. Berdasarkan hasil evaluasi awal pada data validation, model memperoleh Accuracy sebesar 0.7933, Precision 0.0000, Recall 0.0000, F1-Score 0.0000, PR-AUC 0.7569, dan ROC-AUC 0.9190. Hasil tersebut menunjukkan bahwa model memiliki kemampuan pemeringkatan prediksi yang cukup baik berdasarkan PR-AUC dan ROC-AUC, tetapi belum menghasilkan prediksi positif ketika menggunakan threshold default 0.50.
+
+Setelah optimasi, notebook akan membandingkan hasil model awal, model dengan hyperparameter terbaik pada threshold 0.50, dan model dengan threshold optimal. Perbandingan ini diperlukan untuk mengetahui apakah perubahan hyperparameter dan threshold dapat meningkatkan kemampuan model dalam mengenali kelas titik api.
+
+Catatan hasil optimasi: Nilai kombinasi hyperparameter terbaik, skor cross-validation, threshold optimal, serta metrik evaluasi setelah optimasi belum dapat dicantumkan karena notebook 04_tuning_advanced_ml.ipynb belum memiliki output eksekusi. Nilai tersebut perlu diambil setelah seluruh cell tuning dan evaluasi dijalankan.
 
 ---
 
@@ -577,84 +677,135 @@ Pengendalian overfitting dilakukan melalui tiga mekanisme: (1) pemaksimalan marg
 - [ ] Neural Collaborative Filtering - untuk recommender
 
 **Alasan Pemilihan:**  
-Dataset hasil feature engineering berbentuk data tabular terstandar berukuran 28 fitur numerik, biner, dan siklik. Arsitektur MLP dengan 3 hidden layer menyempit (128 -> 64 -> 32) dipilih karena mampu mempelajari kombinasi fitur laten tingkat tinggi secara hierarkis—seperti interaksi simultan antara defisit air 14 hari, kelembapan tanah lapisan 7–28 cm, fase musim, dan riwayat titik api—serta mendukung pembobotan langsung pada fungsi kerugian (BCEWithLogitsLoss dengan pos_weight=9.007).
+Dataset yang digunakan berbentuk data tabular dengan 114 fitur input bertipe numerik dan direpresentasikan sebagai tensor float32. Arsitektur MLP dengan tiga hidden layer yang menyempit, yaitu 128, 64, dan 32 neuron, dipilih karena mampu mempelajari hubungan non-linear serta kombinasi antarfitur untuk menghasilkan prediksi risiko titik api.
+
+Penggunaan fungsi aktivasi ReLU memungkinkan jaringan mempelajari representasi non-linear, sedangkan Dropout digunakan untuk membantu mengurangi risiko overfitting. Penanganan ketidakseimbangan kelas dilakukan melalui pembobotan kelas positif menggunakan BCEWithLogitsLoss dengan pos_weight=43.5352, sehingga kesalahan prediksi pada kelas positif memperoleh penalti lebih besar.
 
 #### 6.3.2 Arsitektur Model, Hypothesis Space & Inductive Bias  **[M]**
 
-**Inductive bias arsitektur:** [MLP memiliki inductive bias yang fleksibel (universal function approximator) tanpa asumsi struktur spasial grid seperti CNN, mengasumsikan bahwa kombinasi linear bertingkat yang diikuti aktivasi non-linear ReLU dapat mengekstrak representasi risiko kebakaran secara komposisional.  
-**Hypothesis space:** Himpunan fungsi kontinu non-linear piecewise-linear yang diparameterisasi oleh 4 lapisan transformasi afin (28 -> 128 -> 64 -> 32 -> 1) dengan total 14.081 parameter latih.
+**Inductive bias arsitektur:** MLP memiliki inductive bias yang fleksibel dan tidak mengasumsikan struktur spasial seperti CNN atau ketergantungan urutan seperti RNN. Model mempelajari hubungan antarfitur melalui transformasi linear bertingkat yang diikuti fungsi aktivasi non-linear ReLU. Arsitektur ini memungkinkan model membentuk representasi fitur secara bertahap untuk memprediksi risiko titik api.
+
+**Hypothesis space:** Himpunan fungsi non-linear yang dibentuk oleh empat lapisan transformasi linear dengan aktivasi ReLU pada tiga hidden layer. Berdasarkan implementasi pada notebook, arsitektur yang digunakan adalah 114 → 128 → 64 → 32 → 1 dengan total 25.089 parameter yang dapat dilatih.
+
 **Deskripsi Layer:**
 ```
-1. Input Layer : shape (batch_size, 28)
-2. Dense Layer 1: Linear(28 -> 128) + ReLU + Dropout(p=0.3)   [3.712 params]
-3. Dense Layer 2: Linear(128 -> 64) + ReLU + Dropout(p=0.3)   [8.256 params]
-4. Dense Layer 3: Linear(64 -> 32)  + ReLU + Dropout(p=0.2)   [2.080 params]
-5. Output Layer : Linear(32 -> 1)   (Logit biner fire_next_day) [   33 params]
+1. Input Layer : shape (batch_size, 114)
+2. Dense Layer 1: Linear(114 -> 128) + ReLU + Dropout(p=0.3)
+   Parameter: 14.720
+3. Dense Layer 2: Linear(128 -> 64) + ReLU + Dropout(p=0.3)
+   Parameter: 8.256
+4. Dense Layer 3: Linear(64 -> 32) + ReLU + Dropout(p=0.2)
+   Parameter: 2.080
+5. Output Layer : Linear(32 -> 1)
+   Parameter: 33
 
-Total parameters    : 14.081
-Trainable parameters: 14.081
+Total parameters    : 25.089
+Trainable parameters: 25.089
 ```
+Output layer menghasilkan satu nilai logit untuk klasifikasi biner. Nilai tersebut dapat dikonversi menjadi probabilitas menggunakan fungsi sigmoid.
 
 #### 6.3.3 Input & Preprocessing Khusus  **[M]**
 
-**Input shape:** (N, 28) bertipe torch.float32, terdiri dari 6 kolom one-hot encoding lokasi (loc_id_L1–L6), 20 fitur numerik cuaca & riwayat hotspot yang telah ditransformasi log1p dan StandardScaler, serta 2 fitur musiman siklik (doy_sin, doy_cos dalam rentang $[-1, 1]$).
-**Preprocessing khusus untuk DL:**
-- Seluruh fitur input dinormalisasi menggunakan parameter StandardScaler yang hanya di-fit pada data latih (models/preprocessor.joblib) agar gradien pelatihan stabil dan tidak didominasi fitur berskala besar.
+**Input shape:** Data training memiliki bentuk (130221, 114), sedangkan data validation memiliki bentuk (32578, 114). Seluruh fitur input dikonversi menjadi tipe data torch.float32 sebelum dimasukkan ke dalam model.
 
-- Penanganan ketidakseimbangan kelas dilakukan melalui tensor bobot positif pos_weight = torch.tensor([9.007]) di dalam fungsi BCEWithLogitsLoss alih-alih oversampling sintetis (SMOTE).
+Data input diambil dari train_model.csv dan val_model.csv, sedangkan daftar fitur dan target dibaca melalui feature_lists.json. Dengan demikian, jumlah dan susunan fitur mengikuti konfigurasi model_columns yang telah disiapkan pada tahap preprocessing.
+
+**Preprocessing khusus untuk DL:**
+- Data training dan validation dimuat dari dataset hasil preprocessing yang telah disiapkan sebelumnya. Notebook menggunakan daftar fitur dari feature_lists.json untuk memastikan fitur input yang digunakan konsisten.
+
+- Input dikonversi menjadi tensor torch.float32 menggunakan PyTorch agar dapat diproses oleh lapisan neural network.
+
+- Penanganan ketidakseimbangan kelas dilakukan menggunakan pos_weight yang diperoleh dari class_weights.json. Berdasarkan hasil eksekusi notebook, nilai bobot kelas positif adalah 43.5352.
+
+- Bobot tersebut diterapkan pada fungsi BCEWithLogitsLoss untuk memberikan penalti lebih besar terhadap kesalahan klasifikasi kelas positif.
+
+Notebook ini tidak menampilkan proses fitting StandardScaler maupun rincian transformasi log1p secara langsung. Oleh karena itu, konfigurasi tersebut tidak dinyatakan sebagai bagian dari preprocessing khusus model ini tanpa verifikasi dari notebook preprocessing.
 
 #### 6.3.4 Optimization: Konfigurasi Training  **[O]**
 
 **Training Configuration:**
 ```
+- Framework       : PyTorch
 - Optimizer       : Adam
 - Learning rate   : 0.001
-- Loss function   : BCEWithLogitsLoss(pos_weight=9.007)
-- Metrics         : PR-AUC, F1-Score, ROC-AUC, Recall, Precision, Accuracy
+- Loss function   : BCEWithLogitsLoss(pos_weight=43.5352)
+- Metrics         : PR-AUC, F1-Score, Validation Loss
 - Batch size      : 64
-- Epochs          : 40
-- Validation split: Menggunakan Validation Set kronologis terpisah (tahun 2023, 2.148 sampel)
-- Callbacks       : Manual checkpoint bobot model terbaik (models/advanced_mlp_full.pt)
+- Epochs          : 20 (sanity check)
+- Validation data : Validation Set terpisah
+- DataLoader      : shuffle=True
+- Random seed     : 42
 - Regularisasi    : Dropout bertingkat (0.3 -> 0.3 -> 0.2)
+- Device          : CPU pada eksekusi notebook
+- Model output    : models/dl_mlp_v1_design.pt
 ```
+Pelatihan menggunakan optimizer Adam dengan learning rate 0.001. Fungsi loss yang digunakan adalah BCEWithLogitsLoss dengan bobot kelas positif sebesar 43.5352. Data training diproses menggunakan DataLoader dengan batch size 64 dan pengacakan urutan sampel pada setiap epoch.
+
+Notebook menjalankan sanity check training selama 20 epoch untuk memeriksa proses pembelajaran awal model. Hasil evaluasi pada beberapa epoch ditunjukkan berikut.
+| Epoch | Train Loss | Val Loss | Val PR-AUC | Val F1-Score |
+| :---: | :---: | :---: | :---: | :---: |
+| 1 | 0.5559 | 0.5336 | 0.6127 | 0.3561 |
+| 5 | 0.4689 | 0.5428 | 0.6213 | 0.3428 |
+| 10 | 0.4534 | 0.5521 | 0.6185 | 0.3532 |
+| 15 | 0.4433 | 0.5656 | 0.6135 | 0.3391 |
+| 20 | 0.4353 | 0.5547 | 0.6115 | 0.3260 |
 
 **Eksperimen optimasi (minimal 2 konfigurasi dibandingkan):**
 
 | Eksperimen | Learning Rate | Batch Size | Regularisasi | Val Loss | Val PR-AUC | Val F1-Score |
-|------------|---------------|------------|--------------|----------|------------|------------|
-| [ Exp-1 (Full Model)] |[ 0.001] | [ 64] | [ Dropout (0.3, 0.3, 0.2) + pos_weight=9.007] | 0.4505 | 0.8404 | 0.6782 |
-| Exp-2 (Ablation) |	0.001	| 64 | Dropout (0.3, 0.3, 0.2) + pos_weight=9.007	| —	|0.7929	| 0.6189 |
+| :--- | :---: | :---: | :--- | :---: | :---: | :---: |
+| Sanity Check (20 Epoch) | 0.001 | 64 | Dropout (0.3, 0.3, 0.2) + pos_weight=43.5352 | 0.5547 | 0.6115 | 0.3260 |
+
+Berdasarkan notebook terbaru, baru terdapat satu konfigurasi training yang dieksekusi. Oleh karena itu, perbandingan minimal dua konfigurasi optimasi belum dapat disajikan sebagai hasil eksperimen aktual. Diperlukan eksperimen tambahan dengan perubahan hyperparameter atau regularisasi untuk memperoleh perbandingan yang valid.
 
 #### 6.3.5 Implementasi (Ringkas)  **[M + O]**
 
 **Framework:** PyTorch
+
+Implementasi model menggunakan nn.Sequential untuk menyusun lapisan linear, aktivasi ReLU, dan Dropout. Dimensi input ditentukan secara dinamis berdasarkan jumlah fitur pada dataset training.
 ```python
 import torch
 import torch.nn as nn
 
 class TabularMLP(nn.Module):
-    def __init__(self, input_dim=28):
+    def __init__(self, input_dim=114):
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(input_dim, 128),
             nn.ReLU(),
             nn.Dropout(0.3),
+
             nn.Linear(128, 64),
             nn.ReLU(),
             nn.Dropout(0.3),
+
             nn.Linear(64, 32),
             nn.ReLU(),
             nn.Dropout(0.2),
+
             nn.Linear(32, 1),
         )
 
     def forward(self, x):
         return self.net(x)
 
-criterion = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([9.007]))
-optimizer = torch.optim.Adam(model.parameters(), lr=0.001)ping]
+model = TabularMLP(input_dim=X_train.shape[1]).to(device)
+
+criterion = nn.BCEWithLogitsLoss(
+    pos_weight=torch.tensor(
+        [pos_weight_val],
+        dtype=torch.float32
+    ).to(device)
+)
+
+optimizer = torch.optim.Adam(
+    model.parameters(),
+    lr=0.001
 )
 ```
+Pada proses training, model menerima batch data dalam bentuk tensor float32. Prediksi berupa logit dibandingkan dengan target menggunakan BCEWithLogitsLoss. Gradien dihitung melalui loss.backward(), kemudian parameter model diperbarui menggunakan optimizer.step().
+
+Setelah proses sanity check selesai, bobot model disimpan menggunakan torch.save(model.state_dict(), MODELS_DIR / "dl_mlp_v1_design.pt"). Model yang tersimpan merupakan hasil pelatihan awal selama 20 epoch dan digunakan sebagai artefak desain serta pemeriksaan awal arsitektur MLP.
 
 #### 6.3.6 Training Process & Diagnosis Optimasi  **[O]**
 
