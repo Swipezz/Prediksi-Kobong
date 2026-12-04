@@ -632,16 +632,33 @@ gamma: ['scale', 0.01, 0.05]
 
 Dengan demikian, terdapat sembilan kombinasi hyperparameter yang dievaluasi. Setiap kombinasi diuji menggunakan lima fold dengan pembagian data yang mempertahankan proporsi kelas melalui StratifiedKFold, serta shuffle=True dan random_state=42.
 
-Pemilihan kombinasi terbaik menggunakan metrik Average Precision atau PR-AUC yang dihitung dari decision_function SVM pada setiap fold. Nilai rata-rata PR-AUC dari lima fold digunakan sebagai dasar untuk menentukan kombinasi hyperparameter terbaik.
+**Hasil pencarian hyperparameter:**
+| C | Gamma | CV PR-AUC |
+| :---: | :---: | :---: |
+| 0.5 | scale (0.04349) | 0.3704 |
+| 0.5 | 0.01 | 0.4379 |
+| 0.5 | 0.05 | 0.3586 |
+| 1.0 | scale (0.04349) | 0.3781 |
+| 1.0 | 0.01 | 0.4415 |
+| 1.0 | 0.05 | 0.3682 |
+| 5.0 | scale (0.04349) | 0.3873 |
+| 5.0 | 0.01 | 0.4425 |
+| 5.0 | 0.05 | 0.3736 |
 
-Setelah kombinasi terbaik diperoleh, dilakukan optimasi classification threshold untuk menentukan batas probabilitas yang digunakan dalam mengklasifikasikan titik api. Proses ini menggunakan prediksi Out-of-Fold (OOF) pada data training. Setiap fold menggunakan CalibratedClassifierCV dengan cv=3 untuk menghasilkan probabilitas prediksi pada bagian data yang tidak digunakan saat pelatihan fold tersebut.
+Kombinasi hyperparameter terbaik yang diperoleh adalah C=5.0 dan gamma=0.01 dengan rata-rata PR-AUC sebesar 0.4425 pada proses cross-validation.
 
-Threshold diuji dari 0.10 hingga 0.50 dengan interval 0.02. Pemilihan threshold dilakukan berdasarkan nilai F1-Score tertinggi pada seluruh prediksi OOF data training. Pendekatan ini bertujuan memperoleh keseimbangan antara Precision dan Recall, khususnya karena klasifikasi titik api memiliki distribusi kelas yang tidak seimbang.
+Setelah kombinasi terbaik diperoleh, dilakukan optimasi classification threshold untuk menentukan batas probabilitas yang digunakan dalam mengklasifikasikan titik api. Proses ini menggunakan prediksi Out-of-Fold (OOF) pada data training.
+
+Setiap fold menggunakan proses kalibrasi untuk menghasilkan probabilitas prediksi pada bagian data yang tidak digunakan secara langsung untuk pelatihan fold tersebut.
+
+Threshold diuji dari 0.10 hingga 0.50 dengan interval 0.02. Pemilihan threshold dilakukan berdasarkan nilai F1-Score tertinggi pada seluruh prediksi OOF data training.
+
+Hasil threshold optimization memperoleh nilai threshold sebesar 0.83 dengan OOF F1-Score sebesar 0.3806. Threshold tersebut kemudian digunakan pada model final untuk menghasilkan klasifikasi pada validation set.
 
 #### 6.2.5 Kontrol Overfitting  **[O]**
 Kontrol overfitting dilakukan melalui penggunaan cross-validation dan pemisahan data training dengan validation. Pada proses pencarian hyperparameter, data training dibagi menjadi lima fold secara stratified. Setiap kombinasi hyperparameter dievaluasi pada fold validasi yang berbeda, sehingga pemilihan parameter tidak hanya bergantung pada satu pembagian data.
 
-Optimasi threshold juga menggunakan prediksi OOF dari data training. Dengan demikian, threshold dipilih berdasarkan prediksi terhadap bagian data yang tidak digunakan secara langsung untuk melatih model pada fold terkait. Proses ini mengurangi risiko pemilihan threshold yang terlalu menyesuaikan diri terhadap prediksi pada data training yang sama.
+Optimasi threshold juga menggunakan prediksi OOF dari data training. Dengan demikian, threshold dipilih berdasarkan prediksi terhadap bagian data yang tidak digunakan secara langsung untuk melatih model pada fold terkait. Pendekatan ini mengurangi risiko pemilihan threshold yang terlalu menyesuaikan diri terhadap prediksi pada data training yang sama.
 
 Setelah hyperparameter dan threshold ditentukan, model akhir dilatih kembali menggunakan seluruh data training. Model tersebut kemudian dievaluasi menggunakan data validation tahun 2023 yang tidak digunakan dalam proses pencarian hyperparameter maupun optimasi threshold.
 
@@ -649,15 +666,46 @@ Perlu diperhatikan bahwa StratifiedKFold yang digunakan dalam notebook menerapka
 
 #### 6.2.6 Hasil Model  **[O → P]**
 
-Hasil optimasi model SVM RBF akan dievaluasi menggunakan tiga konfigurasi, yaitu model awal dengan parameter default, model setelah hyperparameter tuning dengan threshold 0.50, serta model setelah hyperparameter tuning dengan threshold optimal hasil prediksi OOF.
+Hasil optimasi model SVM RBF dievaluasi menggunakan tiga konfigurasi, yaitu model awal dengan parameter default, model setelah hyperparameter tuning dengan threshold 0.50, serta model setelah hyperparameter tuning dengan threshold optimal hasil prediksi OOF.
 
-Evaluasi dilakukan pada data validation menggunakan metrik Accuracy, Precision, Recall, F1-Score, PR-AUC, dan ROC-AUC. Perbandingan ketiga konfigurasi tersebut digunakan untuk mengetahui pengaruh optimasi hyperparameter dan threshold terhadap kemampuan model dalam mendeteksi titik api.
+Evaluasi dilakukan pada data validation menggunakan metrik Accuracy, Precision, Recall, F1-Score, PR-AUC, dan ROC-AUC.
 
-Model awal SVM RBF menggunakan C=1.0, gamma='scale', dan threshold 0.50. Berdasarkan hasil evaluasi awal pada data validation, model memperoleh Accuracy sebesar 0.7933, Precision 0.0000, Recall 0.0000, F1-Score 0.0000, PR-AUC 0.7569, dan ROC-AUC 0.9190. Hasil tersebut menunjukkan bahwa model memiliki kemampuan pemeringkatan prediksi yang cukup baik berdasarkan PR-AUC dan ROC-AUC, tetapi belum menghasilkan prediksi positif ketika menggunakan threshold default 0.50.
+**Perbandingan hasil validation set:**
+| Metrik | Sebelum Tuning | Sesudah Tuning (th=0.50) | Tuning + Optimal Threshold (th=0.83) |
+| :--- | :---: | :---: | :---: |
+| Accuracy | 0.8567 | 0.8671 | 0.9403 |
+| Precision | 0.2111 | 0.2250 | 0.3824 |
+| Recall | 0.9477 | 0.9546 | 0.8075 |
+| F1-Score | 0.3453 | 0.3642 | 0.5190 |
+| PR-AUC | 0.4832 | 0.5827 | 0.5827 |
+| ROC-AUC | 0.9611 | 0.9671 | 0.9671 |
 
-Setelah optimasi, notebook akan membandingkan hasil model awal, model dengan hyperparameter terbaik pada threshold 0.50, dan model dengan threshold optimal. Perbandingan ini diperlukan untuk mengetahui apakah perubahan hyperparameter dan threshold dapat meningkatkan kemampuan model dalam mengenali kelas titik api.
+**Confusion Matrix (Tuned Model + Optimal Threshold):**
+| | Prediksi Negatif | Prediksi Positif |
+| :--- | :---: | :---: |
+| **Aktual Negatif** | 29.585 (TN) | 1.694 (FP) |
+| **Aktual Positif** | 250 (FN) | 1.049 (TP) |
 
-Catatan hasil optimasi: Nilai kombinasi hyperparameter terbaik, skor cross-validation, threshold optimal, serta metrik evaluasi setelah optimasi belum dapat dicantumkan karena notebook 04_tuning_advanced_ml.ipynb belum memiliki output eksekusi. Nilai tersebut perlu diambil setelah seluruh cell tuning dan evaluasi dijalankan.
+**Classification Report:**
+| Kelas | Precision | Recall | F1-Score | Support |
+| :--- | :---: | :---: | :---: | :---: |
+| 0 | 0.99 | 0.95 | 0.97 | 31.279 |
+| 1 | 0.38 | 0.81 | 0.52 | 1.299 |
+| Macro Avg | 0.69 | 0.88 | 0.74 | 32.578 |
+| Weighted Avg | 0.97 | 0.94 | 0.95 | 32.578 |
+
+**Analisis Hasil:**
+Model awal SVM RBF menggunakan C=1.0, gamma='scale', dan threshold 0.50. Berdasarkan hasil evaluasi pada data validation, model memperoleh Accuracy sebesar 0.8567, Precision 0.2111, Recall 0.9477, F1-Score 0.3453, PR-AUC 0.4832, dan ROC-AUC 0.9611.
+
+Setelah optimasi hyperparameter, model menggunakan C=5.0 dan gamma=0.01. Hasil evaluasi menunjukkan peningkatan Accuracy menjadi 0.8671, Precision menjadi 0.2250, Recall menjadi 0.9546, dan F1-Score menjadi 0.3642. PR-AUC meningkat menjadi 0.5827 dan ROC-AUC menjadi 0.9671.
+
+Selanjutnya, optimasi threshold menghasilkan nilai optimal sebesar 0.83. Penggunaan threshold tersebut meningkatkan Accuracy menjadi 0.9403, Precision menjadi 0.3824, dan F1-Score menjadi 0.5190. Namun, Recall mengalami penurunan menjadi 0.8075 karena model menjadi lebih selektif dalam memberikan prediksi positif.
+
+PR-AUC dan ROC-AUC tidak mengalami perubahan setelah threshold optimization karena kedua metrik tersebut dihitung berdasarkan skor probabilitas, bukan hasil klasifikasi berdasarkan threshold tertentu.
+
+Berdasarkan confusion matrix, model menghasilkan 29.585 true negative, 1.694 false positive, 250 false negative, dan 1.049 true positive. Hasil ini menunjukkan bahwa model mampu mengidentifikasi sebagian besar sampel positif dengan jumlah false positive yang lebih rendah dibandingkan konfigurasi threshold 0.50.
+
+Secara keseluruhan, optimasi hyperparameter dan threshold berhasil meningkatkan keseimbangan Precision dan Recall pada SVM RBF. Model ini menghasilkan F1-Score sebesar 0.5190 dan PR-AUC sebesar 0.5827, sehingga menjadi model Advanced ML dengan performa klasifikasi terbaik sementara berdasarkan F1-Score.
 
 ---
 
@@ -810,31 +858,32 @@ Setelah proses sanity check selesai, bobot model disimpan menggunakan torch.save
 #### 6.3.6 Training Process & Diagnosis Optimasi  **[O]**
 
 **Training Time:**  
-18,36 detik untuk 40 epoch penuh pada skenario 28 fitur (dan 15,15 detik pada skenario ablation 24 fitur).
+105,03 detik untuk sanity check selama 20 epoch pada skenario 114 fitur.
 **Computational Resource:**  
-Eksekusi lokal pada laptop ASUS AMD Ryzen 5 7520U (CPU mode, torch.manual_seed(42)).
+Eksekusi lokal pada CPU menggunakan PyTorch dengan torch.manual_seed(42).
 
 **Training History Visualization:**
 
-[Insert plot loss dan accuracy/metric per epoch]
+![Epoch](files/project/reports/figures/fig08_dl_sanity_check.png)
 
 **Contoh visualisasi yang WAJIB:**
 1. **Training & Validation Loss** per epoch
 2. **Training & Validation Accuracy/Metric** per epoch
 
 **Analisis Training:**
-- Apakah model mengalami overfitting? Regularisasi Dropout bertingkat (0.3, 0.3, 0.2) menjaga kemampuan generalisasi model dengan sangat baik pada tahun validasi 2023 (ROC-AUC = 0,9248, PR-AUC = 0,8404), meskipun Precision (0,5497) masih dapat ditingkatkan agar tidak terlalu banyak memicu alarm palsu (false positive).
+- Terdapat indikasi overfitting selama sanity check. Training Loss mengalami penurunan dari 0.5559 pada epoch pertama menjadi 0.4353 pada epoch ke-20. Sebaliknya, Validation Loss meningkat dari 0.5336 menjadi 0.5547. Hal ini menunjukkan bahwa penurunan kesalahan pada data training belum sepenuhnya diikuti peningkatan performa pada data validation. Regularisasi Dropout bertingkat (0.3, 0.3, 0.2) telah diterapkan, tetapi masih diperlukan optimasi untuk meningkatkan kemampuan generalisasi model.
 
-- Apakah model sudah converge? Ya, nilai Weighted Binary Cross-Entropy Loss turun stabil hingga 0,4505 pada epoch ke-40.
+- Training Loss menunjukkan penurunan secara konsisten hingga epoch ke-20. Namun, Validation Loss masih mengalami fluktuasi dan belum menunjukkan penurunan yang konsisten. Oleh karena itu, konvergensi berdasarkan kemampuan generalisasi belum dapat dipastikan.
 
-- Apakah perlu lebih banyak epoch? Jumlah 40 epoch sudah memadai untuk konvergensi awal; pada Minggu 4–5 akan diuji penambahan epoch dengan EarlyStopping dan ReduceLROnPlateau.
+- Penambahan epoch masih perlu diuji dengan mekanisme EarlyStopping agar proses training dapat dihentikan ketika performa validation tidak lagi mengalami peningkatan. Penggunaan ReduceLROnPlateau juga dapat dievaluasi untuk menyesuaikan learning rate ketika Validation Loss tidak mengalami perbaikan.
 
-- Apakah learning rate sesuai? lr = 0.001 pada optimizer Adam memberikan penurunan loss yang mulus tanpa osilasi ekstrem; variasi lr (0.0005 dan 0.0001) beserta threshold tuning akan diuji pada tahap Optimization berikutnya.
+- lr = 0.001 pada optimizer Adam menghasilkan penurunan Training Loss yang konsisten selama 20 epoch. Namun, peningkatan Validation Loss menunjukkan perlunya pengujian learning rate alternatif seperti 0.0005 dan 0.0001 pada tahap Optimization berikutnya.
+
 #### 6.3.7 Model Summary
 ```
 TabularMLP(
   (net): Sequential(
-    (0): Linear(in_features=28, out_features=128, bias=True)
+    (0): Linear(in_features=114, out_features=128, bias=True)
     (1): ReLU()
     (2): Dropout(p=0.3, inplace=False)
     (3): Linear(in_features=128, out_features=64, bias=True)
@@ -847,8 +896,8 @@ TabularMLP(
   )
 )
 ================================================================
-Total params: 14,081
-Trainable params: 14,081
+Total params: 25,089
+Trainable params: 25,089
 Non-trainable params: 0
 ================================================================
 
