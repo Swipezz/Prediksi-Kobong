@@ -864,7 +864,7 @@ Eksekusi lokal pada CPU menggunakan PyTorch dengan torch.manual_seed(42).
 
 **Training History Visualization:**
 
-![Epoch](files/project/reports/figures/fig08_dl_sanity_check.png)
+![Epoch](reports/figures/fig08_dl_sanity_check.png)
 
 **Contoh visualisasi yang WAJIB:**
 1. **Training & Validation Loss** per epoch
