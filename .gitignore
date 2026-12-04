@@ -13,4 +13,5 @@ data/raw/*.zip
 # File sistem operasi & IDE
 .DS_Store
 Thumbs.db
-.vscode/
+.vscode/data/processed/*.csv
+.cache.sqlite
