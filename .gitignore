@@ -1,3 +1,6 @@
-
+__pycache__
+.venv
+env
+venv
 data/processed/train_model.csv
 data/processed/val_model.csv
