@@ -1,9 +1,12 @@
 from pathlib import Path
+import os
 
+import gdown
 import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pydeck as pdk
 import requests
 import seaborn as sns
 import streamlit as st
@@ -36,11 +39,107 @@ DATA_DIR = BASE_DIR / "data" / "processed"
 SPATIAL_DIR = BASE_DIR / "data" / "spatial"
 MODELS_DIR = BASE_DIR / "models"
 
+# Semua data preprocessing tetap berada di data/processed/.
+# Seluruh checkpoint model tetap berada di models/.
 DATA_PATH = DATA_DIR / "dataset_gabungan.csv"
 SCALER_PATH = DATA_DIR / "scaler.pkl"
 MEDIANS_PATH = DATA_DIR / "imputer_medians.pkl"
 FEATURES_PATH = DATA_DIR / "feature_columns.pkl"
 MLP_MODEL_PATH = MODELS_DIR / "dl_mlp_5fold.pt"
+
+# File tambahan dari pipeline training/evaluasi. File-file ini ikut diunduh
+# jika Google Drive ID-nya diisi pada .streamlit/secrets.toml.
+GDRIVE_ASSETS = {
+    # data/processed/
+    "dataset_id": (DATA_PATH, True),
+    "x_test_ready_id": (DATA_DIR / "X_test_ready.csv", False),
+    "y_val_ready_id": (DATA_DIR / "y_val_ready.csv", False),
+    "feature_columns_id": (FEATURES_PATH, True),
+    "x_train_ready_id": (DATA_DIR / "X_train_ready.csv", False),
+    "imputer_medians_id": (MEDIANS_PATH, True),
+    "x_val_ready_id": (DATA_DIR / "X_val_ready.csv", False),
+    "scaler_id": (SCALER_PATH, True),
+    "y_test_ready_id": (DATA_DIR / "y_test_ready.csv", False),
+    "split_metadata_id": (DATA_DIR / "split_metadata.pkl", False),
+    "y_train_ready_id": (DATA_DIR / "y_train_ready.csv", False),
+
+    # models/
+    "advanced_mlp_id": (MODELS_DIR / "advanced_mlp_5fold.pt", False),
+    "advanced_svm_id": (MODELS_DIR / "advanced_svm_rbf_5fold_rapids.pkl", False),
+    "dl_mlp_id": (MLP_MODEL_PATH, True),
+    "tuned_decision_tree_id": (MODELS_DIR / "tuned_decision_tree_rapids.pkl", False),
+    "baseline_decision_tree_id": (MODELS_DIR / "baseline_decision_tree_rapids.pkl", False),
+    "tuned_svm_id": (MODELS_DIR / "tuned_svm_rbf_5fold_rapids.pkl", False),
+}
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+MODELS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def get_gdrive_file_id(secret_key: str) -> str:
+    """Ambil ID file dari Streamlit Secrets atau environment variable."""
+    try:
+        value = st.secrets["gdrive"][secret_key]
+        if value:
+            return str(value).strip()
+    except Exception:
+        pass
+
+    env_key = f"GDRIVE_{secret_key.upper()}"
+    return os.getenv(env_key, "").strip()
+
+
+def ensure_gdrive_file(file_id: str, output_path: Path, label: str) -> bool:
+    """Unduh satu file Google Drive jika file lokal belum tersedia."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if output_path.is_file() and output_path.stat().st_size > 0:
+        return True
+
+    if not file_id:
+        return False
+
+    try:
+        with st.spinner(f"Mengunduh {label} dari Google Drive..."):
+            result = gdown.download(
+                id=file_id,
+                output=str(output_path),
+                quiet=False,
+            )
+
+        if result and output_path.is_file() and output_path.stat().st_size > 0:
+            return True
+
+        if output_path.exists() and output_path.stat().st_size == 0:
+            output_path.unlink(missing_ok=True)
+        st.error(
+            f"Gagal mengunduh **{label}**. Periksa File ID dan pastikan akses Google Drive "
+            "diatur ke *Anyone with the link – Viewer*."
+        )
+        return False
+    except Exception as exc:
+        if output_path.exists() and output_path.stat().st_size == 0:
+            output_path.unlink(missing_ok=True)
+        st.error(f"Gagal mengunduh **{label}**: {exc}")
+        return False
+
+
+def download_drive_assets() -> bool:
+    """Unduh aset Drive ke folder aslinya tanpa mengubah struktur proyek."""
+    required_ok = True
+    for secret_key, (output_path, required) in GDRIVE_ASSETS.items():
+        file_id = get_gdrive_file_id(secret_key)
+
+        # File tambahan bersifat opsional; unduh hanya jika ID-nya dikonfigurasi.
+        if not file_id and not required:
+            continue
+
+        label = output_path.name
+        downloaded = ensure_gdrive_file(file_id, output_path, label)
+        if required and not downloaded:
+            required_ok = False
+
+    return required_ok
 
 NAMA_BULAN = {
     1: "Januari", 2: "Februari", 3: "Maret", 4: "April",
@@ -53,6 +152,15 @@ NAMA_BULAN_SINGKAT = {
     5: "Mei", 6: "Jun", 7: "Jul", 8: "Agu",
     9: "Sep", 10: "Okt", 11: "Nov", 12: "Des",
 }
+
+HEATMAP_COLOR_RANGE = [
+    [34, 197, 94, 40],
+    [163, 230, 53, 120],
+    [250, 204, 21, 170],
+    [249, 115, 22, 210],
+    [239, 68, 68, 240],
+    [185, 28, 28, 255],
+]
 
 
 # ============================================================
@@ -132,7 +240,7 @@ def predict_hotspot_proba(df_input: pd.DataFrame, artifacts: dict) -> np.ndarray
 
 
 # ============================================================
-# HELPER STATUS RISIKO & PETA CHOROPLETH RIWAYAT
+# HELPER STATUS RISIKO & PETA (HEATMAP + PENANDA)
 # ============================================================
 
 
@@ -157,55 +265,76 @@ def label_risiko_historis(jumlah_hotspot: int) -> tuple[str, list[int]]:
     return "🔴 Bahaya (>15 Hotspot)", [239, 68, 68, 240]
 
 
-def build_point_cells_geojson(df_map: pd.DataFrame, cell_deg: float = 2.0) -> dict:
-    """Ubah titik pantau (pusat grid) menjadi poligon kotak GeoJSON, format sama dengan build_grid_choropleth_geojson."""
-    half = cell_deg / 2.0
-    features = []
-    for row in df_map.to_dict("records"):
-        lat, lon = float(row["latitude"]), float(row["longitude"])
-        ring = [
-            [lon - half, lat - half],
-            [lon + half, lat - half],
-            [lon + half, lat + half],
-            [lon - half, lat + half],
-            [lon - half, lat - half],
-        ]
-        props = {
-            k: (v.item() if hasattr(v, "item") else v)
-            for k, v in row.items()
-            if k not in ("warna", "radius", "bobot_heatmap")
-        }
-        props["fill_color"] = [int(x) for x in row["warna"]]
-        props["line_color"] = [255, 255, 255, 90]  # sama dengan grid choropleth
-        features.append({
-            "type": "Feature",
-            "geometry": {"type": "Polygon", "coordinates": [ring]},
-            "properties": props,
-        })
-    return {"type": "FeatureCollection", "features": features}
-
-
 def render_peta_risiko(
     df_map: pd.DataFrame,
+    weight_col: str,
+    mode_tampilan: str,
     tooltip_html: str,
-    cell_deg: float = 2.0,
-    center_lat: float = 0.0,
-    center_lon: float = 107.5,
-    zoom: float = 4.9,
+    radius_col: str = "radius",
+    color_col: str = "warna",
 ):
-    """Peta riwayat bergaya choropleth, memakai render_choropleth_map yang sama dengan Tab 1."""
-    geojson_data = build_point_cells_geojson(df_map, cell_deg=cell_deg)
-    render_choropleth_map(
-        geojson_data=geojson_data,
-        tooltip_html=tooltip_html,
-        center_lat=center_lat,
-        center_lon=center_lon,
-        zoom=zoom,
+    """Menampilkan peta PyDeck dengan opsi Heatmap, Titik Penanda, atau Gabungan."""
+    center_lat = float(df_map["latitude"].mean())
+    center_lon = float(df_map["longitude"].mean())
+
+    layers = []
+
+    if mode_tampilan in ("Heatmap + Titik Penanda", "Heatmap Saja (Zona Rawan)"):
+        layers.append(
+            pdk.Layer(
+                "HeatmapLayer",
+                data=df_map,
+                get_position=["longitude", "latitude"],
+                get_weight=weight_col,
+                aggregation="SUM",
+                radius_pixels=68,
+                intensity=1.4,
+                threshold=0.05,
+                color_range=HEATMAP_COLOR_RANGE,
+            )
+        )
+
+    if mode_tampilan in ("Heatmap + Titik Penanda", "Titik Penanda Saja"):
+        layers.append(
+            pdk.Layer(
+                "ScatterplotLayer",
+                data=df_map,
+                get_position=["longitude", "latitude"],
+                get_color=color_col,
+                get_radius=radius_col,
+                pickable=True,
+                auto_highlight=True,
+                stroked=True,
+                get_line_color=[255, 255, 255, 200],
+                line_width_min_pixels=1,
+            )
+        )
+
+    deck = pdk.Deck(
+        layers=layers,
+        initial_view_state=pdk.ViewState(
+            latitude=center_lat,
+            longitude=center_lon,
+            zoom=5.1,
+            pitch=0,
+        ),
+        tooltip={
+            "html": tooltip_html,
+            "style": {
+                "backgroundColor": "#0f172a",
+                "color": "white",
+                "fontSize": "13px",
+                "padding": "10px",
+                "borderRadius": "8px",
+            },
+        },
+        map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
     )
+    st.pydeck_chart(deck, use_container_width=True)
 
 
 # ============================================================
-# LOAD DATA HISTORIS & PRAKIRAAN MASA DEPAN (OPEN-METEO)
+# LOAD DATA HISTORIS & PRAKIRAAN OPEN-METEO
 # ============================================================
 
 
@@ -220,7 +349,7 @@ def load_historical_data():
 
 @st.cache_data(ttl=3600, show_spinner="Mengambil prakiraan cuaca masa depan dari Open-Meteo...")
 def fetch_openmeteo_forecast(coords_tuple: tuple[tuple[float, float], ...], forecast_days: int) -> pd.DataFrame:
-    """Mengambil prakiraan cuaca 1-7 hari ke depan untuk seluruh koordinat pantau."""
+    """Mengambil prakiraan cuaca 7-14 hari ke depan untuk seluruh koordinat pantau."""
     url = "https://api.open-meteo.com/v1/forecast"
     all_rows = []
     chunk_size = 20
@@ -312,8 +441,16 @@ def fetch_openmeteo_forecast(coords_tuple: tuple[tuple[float, float], ...], fore
 st.title("🔥 Peta & Prediksi Risiko Kebakaran Lahan (Prediksi-Kobong)")
 st.markdown(
     "Pantau **prediksi titik panas masa depan** menggunakan model **AI 5-Fold Deep Learning**, "
-    "dilengkapi **peta choropleth risiko wilayah**, pola musim, dan simulasi cuaca."
+    "dilengkapi **peta Choropleth wilayah**, peta riwayat hotspot, pola musim, dan simulasi cuaca."
 )
+
+# Unduh dataset, preprocessing, dan model dari Google Drive bila belum ada secara lokal.
+if not download_drive_assets():
+    st.error(
+        "Aset utama belum tersedia. Pastikan `dataset_id`, `feature_columns_id`, `scaler_id`, "
+        "`imputer_medians_id`, dan `dl_mlp_id` sudah diisi pada Streamlit Secrets."
+    )
+    st.stop()
 
 if not DATA_PATH.exists():
     st.error(f"Dataset tidak ditemukan di `{DATA_PATH}`.")
@@ -344,15 +481,13 @@ admin_gdf, admin_msg = load_administrative_boundaries(SPATIAL_DIR)
 # SIDEBAR INFORMASI & PENGATURAN
 # ============================================================
 
-threshold_sidebar = artifacts["threshold"] if artifacts is not None else 0.76
-
 st.sidebar.title("🔥 Prediksi-Kobong")
 st.sidebar.caption("Sistem Pemantauan & Prediksi Risiko Titik Panas Sumatra & Kalimantan")
 
 if artifacts is not None:
     st.sidebar.success(
         f"✅ **Model AI Aktif:** 5-Fold Tabular MLP\n\n"
-        f"**Ambang Bahaya:** {threshold_sidebar*100:.0f}%\n\n"
+        f"**Ambang Bahaya:** {artifacts['threshold']*100:.0f}%\n\n"
         f"**Cakupan:** {len(land_coords)} Titik Daratan (Grid 2°×2°)"
     )
 else:
@@ -364,15 +499,28 @@ st.sidebar.markdown(
     "- 🟢 **Rendah:** 0 – 24.9%\n"
     "- 🟡 **Waspada:** 25 – 49.9%\n"
     "- 🟠 **Siaga:** 50 – 75.9%\n"
-    f"- 🔴 **Bahaya:** ≥ {threshold_sidebar*100:.0f}%\n"
+    f"- 🔴 **Bahaya:** ≥ {artifacts['threshold']*100:.0f}%\n"
     "- ⚪ **Tidak Ada Data / Laut**"
+)
+
+st.sidebar.divider()
+st.sidebar.subheader("🗺️ Pengaturan Peta Riwayat (Tab 2)")
+mode_peta = st.sidebar.radio(
+    "Mode Tampilan Peta Riwayat",
+    options=[
+        "Heatmap + Titik Penanda",
+        "Heatmap Saja (Zona Rawan)",
+        "Titik Penanda Saja",
+    ],
+    index=0,
+    help="Berlaku untuk Tab 2 (Peta Riwayat 2019–2026). Tab 1 menggunakan Peta Choropleth wilayah.",
 )
 
 st.sidebar.divider()
 st.sidebar.info(
     "**Panduan Singkat:**\n"
-    "1. **Tab 1:** Prediksi risiko 1–7 hari ke depan (Open-Meteo + AI).\n"
-    "2. **Tab 2:** Peta choropleth riwayat hotspot 2019–2026.\n"
+    "1. **Tab 1:** Prediksi risiko 1–7 hari ke depan menggunakan Open-Meteo + AI.\n"
+    "2. **Tab 2:** Riwayat hotspot 2019–2026.\n"
     "3. **Tab 3 & 4:** Pola musim & simulasi cuaca."
 )
 
@@ -402,12 +550,6 @@ with tab_prediksi:
             "di **91 titik wilayah Sumatra & Kalimantan** untuk memprediksi potensi munculnya titik panas."
         )
 
-        st.radio(
-            "Pilih Jenis Prediksi Masa Depan:",
-            options=["🌐 Prakiraan Real-Time 1–7 Hari Ke Depan (Open-Meteo + AI)"],
-            horizontal=True,
-        )
-
         horizon_hari = st.selectbox(
             "Pilih Rentang Prakiraan",
             options=[1, 2, 3, 4, 5, 6, 7],
@@ -415,122 +557,161 @@ with tab_prediksi:
             format_func=lambda x: f"{x} Hari Ke Depan",
         )
 
-        df_pred_all = None
-        df_view = None
-        judul_periode = ""
-
         try:
-            df_fc = fetch_openmeteo_forecast(coords_list, forecast_days=horizon_hari)
-            # Isi soil moisture yang kosong (jika ada) memakai rata-rata historis koordinat tsb
-            df_fc = df_fc.merge(soil_hist_map, on=["latitude", "longitude"], how="left", suffixes=("", "_hist"))
-            df_fc["soil_moisture_0_to_7cm_mean"] = df_fc["soil_moisture_0_to_7cm_mean"].fillna(
-                df_fc["soil_moisture_0_to_7cm_mean_hist"]
+            df_fc = fetch_openmeteo_forecast(
+                coords_list,
+                forecast_days=horizon_hari,
             )
-            df_fc["soil_moisture_7_to_28cm_mean"] = df_fc["soil_moisture_7_to_28cm_mean"].fillna(
-                df_fc["soil_moisture_7_to_28cm_mean_hist"]
+
+            # Isi soil moisture yang kosong memakai rata-rata historis koordinat tersebut
+            df_fc = df_fc.merge(
+                soil_hist_map,
+                on=["latitude", "longitude"],
+                how="left",
+                suffixes=("", "_hist"),
             )
-            df_fc["peluang_hotspot"] = predict_hotspot_proba(df_fc, artifacts)
-            df_fc["peluang_persen"] = (df_fc["peluang_hotspot"] * 100).round(1)
+
+            df_fc["soil_moisture_0_to_7cm_mean"] = df_fc[
+                "soil_moisture_0_to_7cm_mean"
+            ].fillna(df_fc["soil_moisture_0_to_7cm_mean_hist"])
+
+            df_fc["soil_moisture_7_to_28cm_mean"] = df_fc[
+                "soil_moisture_7_to_28cm_mean"
+            ].fillna(df_fc["soil_moisture_7_to_28cm_mean_hist"])
+
+            df_fc["peluang_hotspot"] = predict_hotspot_proba(
+                df_fc,
+                artifacts,
+            )
+            df_fc["peluang_persen"] = (
+                df_fc["peluang_hotspot"] * 100
+            ).round(1)
+
             df_pred_all = df_fc
 
             daftar_tgl = sorted(df_fc["date"].unique().tolist())
+
             df_view = (
                 df_fc.sort_values("peluang_hotspot", ascending=False)
                 .groupby(["latitude", "longitude"], as_index=False)
                 .first()
             )
+
             if horizon_hari == 1 or len(daftar_tgl) == 1:
-                judul_periode = f"Prakiraan 1 Hari Ke Depan ({daftar_tgl[0]})"
+                judul_periode = (
+                    f"Prakiraan 1 Hari Ke Depan ({daftar_tgl[0]})"
+                )
             else:
-                judul_periode = f"Prakiraan {horizon_hari} Hari Ke Depan ({daftar_tgl[0]} s.d. {daftar_tgl[-1]})"
+                judul_periode = (
+                    f"Prakiraan {horizon_hari} Hari Ke Depan "
+                    f"({daftar_tgl[0]} s.d. {daftar_tgl[-1]})"
+                )
 
         except Exception as err:
-            st.error(f"Tidak dapat mengambil data prakiraan dari Open-Meteo: {err}")
+            st.error(
+                f"Tidak dapat mengambil data prakiraan dari Open-Meteo: {err}"
+            )
+            st.stop()
 
-        if df_pred_all is not None:
-            # Pilih mode Choropleth berdasarkan ketersediaan data administratif resmi
-            if admin_gdf is not None:
-                jenis_choropleth = st.radio(
-                    "Jenis Choropleth Wilayah:",
-                    options=["Choropleth Administratif (Kabupaten/Kota)", "Grid Choropleth (0.33°×0.33° Sumatra & Kalimantan)"],
-                    horizontal=True,
-                )
-            else:
-                jenis_choropleth = "Grid Choropleth (0.33°×0.33° Sumatra & Kalimantan)"
-                st.info(
-                    f"ℹ️ **Menggunakan Sub-Grid Choropleth 6×6 (0.33°×0.33°, ~37×37 km)** karena {admin_msg} "
-                    "Setiap sel grid 2°×2° di daratan (36 sel) dipecah rapat menjadi 36 sub-kotak (total 1.296 sub-kotak tanpa celah kosong) "
-                    "dan masing-masing diprediksi oleh model AI berdasarkan interpolasi cuaca titik sekitarnya."
-                )
+        # Prakiraan selalu menggunakan data real-time Open-Meteo
+        is_peak_mode = True
 
-            th = artifacts["threshold"]
-            tooltip_choropleth = (
-                "<b>Wilayah:</b> {nama_wilayah}<br/>"
-                "<b>Pulau / Provinsi:</b> {nama_provinsi}<br/>"
-                "<b>Kategori Risiko:</b> {kategori_risiko}<br/>"
-                "<b>Risiko Rata-rata:</b> {risiko_rata_persen}%<br/>"
-                "<b>Risiko Tertinggi:</b> {risiko_maks_persen}%<br/>"
-                "<b>Jumlah Titik Pantau:</b> {jumlah_titik} | <b>Titik Bahaya:</b> {jumlah_bahaya}<br/>"
-                "<b>Tanggal Prediksi:</b> {tanggal_prediksi}<br/>"
-                "<b>Catatan:</b> {catatan_representasi}"
+        # Pilih mode Choropleth berdasarkan ketersediaan data administratif resmi
+        is_peak_mode = True
+
+        if admin_gdf is not None:
+            jenis_choropleth = st.radio(
+                "Jenis Choropleth Wilayah:",
+                options=["Choropleth Administratif (Kabupaten/Kota)", "Grid Choropleth (0.33°×0.33° Sumatra & Kalimantan)"],
+                horizontal=True,
+            )
+        else:
+            jenis_choropleth = "Grid Choropleth (0.33°×0.33° Sumatra & Kalimantan)"
+            st.info(
+                f"ℹ️ **Menggunakan Sub-Grid Choropleth 6×6 (0.33°×0.33°, ~37×37 km)** karena {admin_msg} "
+                "Setiap sel grid 2°×2° di daratan (36 sel) dipecah rapat menjadi 36 sub-kotak (total 1.296 sub-kotak tanpa celah kosong) "
+                "dan masing-masing diprediksi oleh model AI berdasarkan interpolasi cuaca titik sekitarnya."
             )
 
-            if jenis_choropleth.startswith("Choropleth Administratif") and admin_gdf is not None:
-                merged_gdf, table_wilayah = aggregate_peak_admin_by_date(df_pred_all, admin_gdf, th)
-                geojson_data = merged_gdf.__geo_interface__
+        th = artifacts["threshold"]
+        tooltip_choropleth = (
+            "<b>Wilayah:</b> {nama_wilayah}<br/>"
+            "<b>Pulau / Provinsi:</b> {nama_provinsi}<br/>"
+            "<b>Kategori Risiko:</b> {kategori_risiko}<br/>"
+            "<b>Risiko Rata-rata:</b> {risiko_rata_persen}%<br/>"
+            "<b>Risiko Tertinggi:</b> {risiko_maks_persen}%<br/>"
+            "<b>Jumlah Titik Pantau:</b> {jumlah_titik} | <b>Titik Bahaya:</b> {jumlah_bahaya}<br/>"
+            "<b>Tanggal Prediksi:</b> {tanggal_prediksi}<br/>"
+            "<b>Catatan:</b> {catatan_representasi}"
+        )
+
+        if jenis_choropleth.startswith("Choropleth Administratif") and admin_gdf is not None:
+            if is_peak_mode:
+                merged_gdf, table_wilayah = aggregate_peak_admin_by_date(df_fc, admin_gdf, th)
             else:
-                geojson_data, table_wilayah = build_grid_choropleth_geojson(
-                    df_view,
-                    threshold=th,
-                    land_coords=land_coords,
-                    step_deg=2.0,
-                    subdivide=6,
-                    predict_fn=lambda sub_df: predict_hotspot_proba(sub_df, artifacts),
+                joined_gdf, unmapped_pts = assign_regions_to_predictions(df_view, admin_gdf)
+                merged_gdf, table_wilayah = aggregate_regional_risk(
+                    joined_gdf,
+                    admin_gdf,
+                    th,
+                    date_label=str(df_view["date"].iloc[0]) if not df_view.empty else "-",
                 )
+                if not unmapped_pts.empty:
+                    st.caption(f"Catatan spasial: {len(unmapped_pts)} titik berada di luar poligon administratif (laut/luar batas).")
+            geojson_data = merged_gdf.__geo_interface__
+        else:
+            tampilkan_laut = st.checkbox("Tampilkan sel grid laut/perairan (abu-abu)", value=False)
+            geojson_data, table_wilayah = build_grid_choropleth_geojson(
+                df_view,
+                threshold=th,
+                land_coords=land_coords,
+                step_deg=2.0,
+                subdivide=6,
+                predict_fn=lambda sub_df: predict_hotspot_proba(sub_df, artifacts),
+                include_ocean=tampilkan_laut,
+            )
 
-            # KPI Berbasis Wilayah
-            if table_wilayah.empty:
-                st.warning("Tidak ada wilayah dengan data prediksi yang valid.")
-            else:
-                n_bahaya = int((table_wilayah["kategori_risiko"] == "Bahaya").sum())
-                n_siaga = int((table_wilayah["kategori_risiko"] == "Siaga").sum())
-                rata_wilayah = float(table_wilayah["risiko_rata_persen"].mean())
-                top_row = table_wilayah.iloc[0]
+        # KPI Berbasis Wilayah
+        if table_wilayah.empty:
+            st.warning("Tidak ada wilayah dengan data prediksi yang valid.")
+        else:
+            n_bahaya = int((table_wilayah["kategori_risiko"] == "Bahaya").sum())
+            n_siaga = int((table_wilayah["kategori_risiko"] == "Siaga").sum())
+            rata_wilayah = float(table_wilayah["risiko_rata_persen"].mean())
+            top_row = table_wilayah.iloc[0]
 
-                k1, k2, k3, k4 = st.columns(4)
-                k1.metric("🔴 Wilayah Status Bahaya", f"{n_bahaya} Wilayah")
-                k2.metric("🟠 Wilayah Status Siaga", f"{n_siaga} Wilayah")
-                k3.metric("📊 Risiko Rata-rata Wilayah", f"{rata_wilayah:.1f}%")
-                k4.metric(
-                    "🔥 Wilayah Risiko Tertinggi",
-                    f"{top_row['nama_wilayah']}",
-                    delta=f"{top_row['risiko_rata_persen']:.1f}% ({top_row['kategori_risiko']})",
-                    delta_color="inverse",
-                )
+            k1, k2, k3, k4 = st.columns(4)
+            k1.metric("🔴 Wilayah Status Bahaya", f"{n_bahaya} Wilayah")
+            k2.metric("🟠 Wilayah Status Siaga", f"{n_siaga} Wilayah")
+            k3.metric("📊 Risiko Rata-rata Wilayah", f"{rata_wilayah:.1f}%")
+            k4.metric(
+                "🔥 Wilayah Risiko Tertinggi",
+                f"{top_row['nama_wilayah']}",
+                delta=f"{top_row['risiko_rata_persen']:.1f}% ({top_row['kategori_risiko']})",
+                delta_color="inverse",
+            )
 
-                st.markdown(f"#### Peta Choropleth Risiko Kebakaran — *{judul_periode}*")
-                leg1, leg2, leg3, leg4, leg5 = st.columns(5)
-                leg1.markdown("🟢 **Rendah:** 0–24.9%")
-                leg2.markdown("🟡 **Waspada:** 25–49.9%")
-                leg3.markdown("🟠 **Siaga:** 50–75.9%")
-                leg4.markdown(f"🔴 **Bahaya:** ≥ {th*100:.0f}%")
-                leg5.markdown("⚪ **Tidak Ada Data / Laut**")
+            st.markdown(f"#### Peta Choropleth Risiko Kebakaran — *{judul_periode}*")
+            leg1, leg2, leg3, leg4, leg5 = st.columns(5)
+            leg1.markdown("🟢 **Rendah:** 0–24.9%")
+            leg2.markdown("🟡 **Waspada:** 25–49.9%")
+            leg3.markdown("🟠 **Siaga:** 50–75.9%")
+            leg4.markdown(f"🔴 **Bahaya:** ≥ {th*100:.0f}%")
+            leg5.markdown("⚪ **Tidak Ada Data / Laut**")
 
-                render_choropleth_map(
-                    geojson_data=geojson_data,
-                    tooltip_html=tooltip_choropleth,
-                    center_lat=0.0,
-                    center_lon=107.5,
-                    zoom=4.9,
-                )
+            render_choropleth_map(
+                geojson_data=geojson_data,
+                tooltip_html=tooltip_choropleth,
+                center_lat=0.0,
+                center_lon=107.5,
+                zoom=4.9,
+            )
 
-            # Grafik tren harian ke depan
+        # Grafik tren harian ke depan jika data harian live tersedia
+        if df_pred_all is not None:
             st.markdown("#### 📈 Perkembangan Risiko Harian (Seluruh Titik Daratan)")
             df_land_fc = df_pred_all[
-                df_pred_all.apply(
-                    lambda r: (round(float(r["latitude"]), 4), round(float(r["longitude"]), 4)) in land_coords,
-                    axis=1,
-                )
+                df_pred_all.apply(lambda r: (round(float(r["latitude"]), 4), round(float(r["longitude"]), 4)) in land_coords, axis=1)
             ]
             tren_harian = df_land_fc.groupby("date", as_index=False).agg(
                 peluang_maks=("peluang_persen", "max"),
@@ -544,24 +725,24 @@ with tab_prediksi:
                 st.caption("Jumlah Wilayah Daratan Waspada/Siaga/Bahaya per Hari")
                 st.bar_chart(tren_harian.set_index("date")["titik_berisiko"], color="#f97316")
 
-            if not table_wilayah.empty:
-                st.markdown("#### 📋 Detail Risiko per Wilayah (Hasil Prediksi Aktual)")
-                tampil_wilayah = table_wilayah.rename(columns={
-                    "nama_wilayah": "Kabupaten/Kota / Grid",
-                    "nama_provinsi": "Provinsi / Pulau",
-                    "risiko_rata_persen": "Risiko Rata-rata (%)",
-                    "risiko_maks_persen": "Risiko Tertinggi (%)",
-                    "jumlah_titik": "Titik Pantau",
-                    "jumlah_bahaya": "Titik Bahaya",
-                    "kategori_risiko": "Kategori",
-                    "tanggal_prediksi": "Tanggal Prediksi",
-                    "catatan_representasi": "Keterangan Representasi",
-                })
-                st.dataframe(tampil_wilayah, use_container_width=True, hide_index=True)
+        if not table_wilayah.empty:
+            st.markdown("#### 📋 Detail Risiko per Wilayah (Hasil Prediksi Aktual)")
+            tampil_wilayah = table_wilayah.rename(columns={
+                "nama_wilayah": "Kabupaten/Kota / Grid",
+                "nama_provinsi": "Provinsi / Pulau",
+                "risiko_rata_persen": "Risiko Rata-rata (%)",
+                "risiko_maks_persen": "Risiko Tertinggi (%)",
+                "jumlah_titik": "Titik Pantau",
+                "jumlah_bahaya": "Titik Bahaya",
+                "kategori_risiko": "Kategori",
+                "tanggal_prediksi": "Tanggal Prediksi",
+                "catatan_representasi": "Keterangan Representasi",
+            })
+            st.dataframe(tampil_wilayah, use_container_width=True, hide_index=True)
 
 
 # ============================================================
-# TAB 2: PETA RIWAYAT HISTORIS (CHOROPLETH)
+# TAB 2: PETA RIWAYAT HISTORIS (HEATMAP + PENANDA)
 # ============================================================
 with tab_historis:
     st.subheader("Peta Riwayat Persebaran Titik Panas (Data Historis)")
@@ -595,21 +776,17 @@ with tab_historis:
             hujan_rata=("precipitation_sum", "mean"),
         )
 
-        # Sembunyikan titik laut agar konsisten dengan choropleth di Tab 1
-        is_land = lokasi_hist.apply(
-            lambda r: (round(float(r["latitude"]), 4), round(float(r["longitude"]), 4)) in land_coords,
-            axis=1,
-        )
-        lokasi_hist = lokasi_hist[is_land].reset_index(drop=True)
-
-        st_l, w_l = [], []
+        st_l, w_l, r_l = [], [], []
         for cnt in lokasi_hist["total_hotspot"]:
             lbl, rgba = label_risiko_historis(int(cnt))
             st_l.append(lbl)
             w_l.append(rgba)
+            r_l.append(7500 + min(int(cnt), 40) * 650)
 
         lokasi_hist["status_risiko"] = st_l
         lokasi_hist["warna"] = w_l
+        lokasi_hist["radius"] = r_l
+        lokasi_hist["bobot_heatmap"] = lokasi_hist["total_hotspot"].astype(float).clip(lower=0.01)
         for c in ["suhu_rata", "kelembapan_rata", "hujan_rata"]:
             lokasi_hist[c] = lokasi_hist[c].round(2)
 
@@ -633,18 +810,12 @@ with tab_historis:
                 "<b>Kelembapan Min Rata-rata:</b> {kelembapan_rata} %<br/>"
                 "<b>Curah Hujan Rata-rata:</b> {hujan_rata} mm/hari"
             )
-
-            st.markdown("#### Peta Choropleth Riwayat Hotspot")
-            lg1, lg2, lg3, lg4, lg5 = st.columns(5)
-            lg1.markdown("🟢 **Aman:** 0 Hotspot")
-            lg2.markdown("🟡 **Waspada:** 1–5")
-            lg3.markdown("🟠 **Siaga:** 6–15")
-            lg4.markdown("🔴 **Bahaya:** >15")
-            lg5.markdown("⚪ **Tidak Ada Data / Laut**")
-
-            render_peta_risiko(lokasi_hist, tooltip_html=tooltip_hist)
-        else:
-            st.info("Tidak ada lokasi yang sesuai dengan filter.")
+            render_peta_risiko(
+                lokasi_hist,
+                weight_col="bobot_heatmap",
+                mode_tampilan=mode_peta,
+                tooltip_html=tooltip_hist,
+            )
 
 
 # ============================================================
