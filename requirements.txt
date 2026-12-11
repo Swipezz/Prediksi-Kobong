@@ -22,3 +22,4 @@ retry-requests
 
 # Dashboard Visualisasi
 streamlit>=1.32.0
+gdown
