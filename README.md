@@ -1426,69 +1426,128 @@ Saran pengembangan untuk proyek selanjutnya:
 
 **Saran struktur folder (mengikuti lifecycle):**
 ```
-project/
-├── data/                 # [L] dataset (jangan upload jika besar)
-├── notebooks/
-│   ├── 01_learning_problem_eda.ipynb      # [L]
-│   ├── 02_data_preparation.ipynb          # [L]
-│   ├── 03_model_design_baseline_ml.ipynb  # [M]
-│   ├── 04_deep_learning_optimization.ipynb# [M+O]
-│   └── 05_evaluation_comparison.ipynb     # [P]
-├── src/                  # script modular
-├── models/               # model tersimpan
-├── reports/figures/
-├── requirements.txt
-└── README.md
+Prediksi-Kobong/
+├── data/                                   # [L] Dataset mentah, hasil olahan, & artefak preprocessing
+│   ├── processed/
+│   │   ├── dataset_gabungan.csv            # Dataset terintegrasi (cuaca + label hotspot)
+│   │   ├── feature_columns.pkl             # Daftar 10 fitur model
+│   │   ├── imputer_medians.pkl             # Median training set untuk imputasi inference
+│   │   ├── scaler.pkl                      # StandardScaler hasil fit pada training set
+│   │   ├── X_train_ready.csv               # Fitur training set (hasil standardisasi + SMOTE)
+│   │   ├── X_val_ready.csv                 # Fitur validation set (hasil standardisasi)
+│   │   ├── X_test_ready.csv                # Fitur testing set (hasil standardisasi)
+│   │   ├── y_train_ready.csv               # Target training set (seimbang 50:50)
+│   │   ├── y_val_ready.csv                 # Target validation set
+│   │   └── y_test_ready.csv                # Target testing set
+│   └── raw/
+│       ├── data_cuaca_gabungan.csv         # Data meteorologi harian Open-Meteo
+│       └── viirs-jpss1_2018_2025_Indonesia.csv # Data satelit titik panas NASA FIRMS (VIIRS)
+├── models/                                 # [M+O] Model terlatih & hasil hyperparameter tuning
+│   ├── baseline_decision_tree.pkl          # Model baseline Decision Tree
+│   ├── advanced_svm_rbf_5fold.pkl          # Model advanced SVM RBF (5-Fold CV)
+│   ├── dl_mlp_5fold.pt                     # Model Deep Learning MLP (PyTorch, 5-Fold CV)
+│   ├── tuned_decision_tree_rapids.pkl      # Model Decision Tree hasil tuning
+│   └── tuned_svm_rbf_5fold_rapids.pkl      # Model SVM RBF hasil tuning (RAPIDS)
+├── notebooks/                              # Script utama pipeline eksperimen per tahap lifecycle
+│   ├── 01_learning_problem_eda.py          # [L] Perumusan masalah & Exploratory Data Analysis
+│   ├── 02_data_preparation.py              # [L] Cleaning, stratified split, scaling & SMOTE
+│   ├── 03_model_design_baseline_ml.py      # [M] Perancangan & pelatihan Baseline ML
+│   ├── 03_model_design_advanced_ml.py      # [M] Perancangan & pelatihan Advanced ML (SVM)
+│   ├── 04_deep_learning_design.py          # [M+O] Perancangan & pelatihan Deep Learning (MLP)
+│   ├── 04_tuning_baseline_ml.py            # [M+O] Hyperparameter tuning Baseline ML
+│   └── 04_tuning_advanced_ml.py            # [M+O] Hyperparameter tuning Advanced ML
+├── reports/                                # [L/M/P] Laporan metrik, riwayat training, & visualisasi
+│   ├── dl_history/
+│   │   ├── dl_experiment_summary.csv       # Ringkasan eksperimen arsitektur Deep Learning
+│   │   └── dl_history.csv                  # Log loss & metrik per epoch pelatihan MLP
+│   ├── figures/
+│   │   ├── eda_1_distribusi_kelas.png      # Visualisasi ketimpangan kelas hotspot
+│   │   ├── eda_2_boxplot_suhu.png          # Distribusi suhu maksimum vs kelas target
+│   │   ├── eda_3_heatmap_korelasi.png      # Matriks korelasi antar variabel cuaca
+│   │   ├── fig_dl_training_history.png     # Kurva training & validation loss/metrik MLP
+│   │   ├── fig01_hotspot_bulanan.png       # Tren bulanan kejadian hotspot
+│   │   ├── fig02_peta_hotspot_titik.png    # Peta sebaran spasial titik koordinat grid
+│   │   ├── fig03_heatmap_bulan_lokasi.png  # Heatmap kerawanan hotspot per bulan & lokasi
+│   │   ├── fig04_boxplot_fitur_vs_target.png # Perbandingan distribusi seluruh fitur vs target
+│   │   ├── fig05_korelasi_spearman.png     # Korelasi Spearman fitur terhadap target
+│   │   ├── fig06_kelas_per_tahun_lokasi.png# Distribusi kelas per tahun dan lokasi
+│   │   ├── fig07_distribusi_kelas_split.png# Proporsi kelas pada Train, Val, dan Test
+│   │   └── fig08_dl_sanity_check.png       # Sanity check kurva belajar Deep Learning
+│   └── test_eval/
+│       ├── contoh_prediksi_mlp.csv         # Sampel hasil prediksi probabilitas model MLP
+│       ├── test_metrics.csv                # Tabel perbandingan metrik evaluasi pada Test set
+│       └── test_metrics.json               # Hasil evaluasi & inference time dalam format JSON
+├── src/                                    # Modul utilitas, akuisisi data, & evaluasi akhir
+│   ├── ambil_cuaca.py                      # Script pengambilan data cuaca dari API Open-Meteo
+│   ├── cek_data.py                         # Validasi & penggabungan data cuaca dengan FIRMS
+│   ├── colab_rapids_runner.ipynb           # Notebook eksekusi akselerasi GPU (RAPIDS cuML)
+│   ├── dl_training_history.py              # Utilitas pencatatan & plotting riwayat training DL
+│   ├── evaluasi_test_set.py                # [P] Evaluasi komparatif seluruh model pada Test set
+│   └── spatial_utils.py                    # Utilitas pemetaan spasial & konversi koordinat
+├── .gitignore                              # Daftar file/folder yang diabaikan Git
+├── app.py                                  # [P] Aplikasi dashboard interaktif Streamlit
+├── requirements.txt                        # Daftar dependensi library Python
+└── README.md                               # Dokumentasi lengkap proyek
 ```
 
 ### 10.2 Environment & Dependencies
 
-**Python Version:** [3.8 / 3.9 / 3.10 / 3.11]
+**Python Version:** `3.14` (Lokal Windows) & `3.10+` (Google Colab / RAPIDS GPU Runtime)
 
 **Main Libraries & Versions:**
 ```
-numpy==1.24.3
-pandas==2.0.3
-scikit-learn==1.3.0
-matplotlib==3.7.2
-seaborn==0.12.2
+# Core Data Science & Data Preparation
+numpy>=1.24.3
+pandas>=2.0.3
 
-# Deep Learning Framework (pilih salah satu)
-tensorflow==2.14.0  # atau
-torch==2.1.0        # PyTorch
+# Data Visualization
+matplotlib>=3.7.2
+seaborn>=0.12.2
 
-# Additional libraries (sesuaikan)
-xgboost==1.7.6
-lightgbm==4.0.0
-opencv-python==4.8.0  # untuk computer vision
-nltk==3.8.1           # untuk NLP
-transformers==4.30.0  # untuk BERT, dll
+# Machine Learning & Data Balancing
+scikit-learn>=1.3.0
+imbalanced-learn>=0.11.0
+
+# Deep Learning Framework (PyTorch untuk model MLP)
+torch>=2.0.0
+
+# GPU Acceleration (Opsional - Google Colab untuk Tuning SVM & Decision Tree)
+# cuml (RAPIDS AI)
+
+# API Requests & Caching (Script download cuaca Open-Meteo)
+openmeteo-requests
+requests-cache
+retry-requests
+
+# Dashboard Visualisasi & Deployment
+streamlit>=1.32.0
 ```
 
 ### 10.3 Reproducibility Checklist
-- [ ] Random seed ditetapkan (misal 42) di semua library
-- [ ] Notebook dapat dijalankan ulang dari awal sampai akhir
-- [ ] Test set tidak dipakai saat training/tuning
-- [ ] Versi library tercatat
+- [x] Random seed ditetapkan (misal 42) di semua library
+- [x] Notebook dapat dijalankan ulang dari awal sampai akhir
+- [x] Test set tidak dipakai saat training/tuning
+- [x] Versi library tercatat
 
 ---
 
-## 11. TIMELINE PENGERJAAN (6 MINGGU)
+## 11. Timeline Pengerjaan (6 Minggu)
 
-Pengerjaan mengikuti urutan lifecycle L → M → O → P dengan satu iterasi perbaikan. Rincian tugas per minggu ada di file panduan terpisah: **Panduan_Tahapan_6_Minggu.md**.
+Pengerjaan proyek **Prediksi-Kobong** dilaksanakan selama 6 minggu mengikuti alur *machine learning lifecycle* (**L → M → O → P**) yang mencakup perumusan masalah hingga evaluasi komparatif dan deployment dashboard interaktif.
 
-| Minggu | Fokus Lifecycle | Aktivitas | Deliverable / Checkpoint |
-|--------|-----------------|-----------|--------------------------|
-| **1** | **L** – Learning Problem | Mahasiswa mengajukan ide sendiri selaras dengan satu SDG, pilih dataset, studi literatur, rumuskan problem statement, target, objective, data (Bab 1–3) | Formulir ide + proposal singkat 1–2 halaman; ide & dataset disetujui dosen. **Checkpoint 1** |
-| **2** | **L** – Data | Data understanding, EDA (opsional), cleaning, transformasi, splitting (Bab 4–5) | Notebook data preparation + repo GitHub dibuat |
-| **3** | **M** – Model Design | Rancang & latih Model 1 (baseline) dan Model 2 (advanced); jelaskan hypothesis space & inductive bias (Bab 6.1–6.2) | Hasil baseline & advanced pada validation set. **Checkpoint 2** |
-| **4** | **M → O** | Tuning Model 2; desain arsitektur Model 3 (deep learning) dan training pertama (Bab 6.2.4, 6.3.1–6.3.5) | Model DL berjalan end-to-end (training awal) |
-| **5** | **O** – Optimization | Optimasi Model 3: eksperimen learning rate/batch size/regularisasi, plot loss/metric, diagnosis konvergensi (Bab 6.3.4–6.3.7) | Model DL terlatih (≥10 epoch) + tabel eksperimen. **Checkpoint 3** |
-| **6** | **P** – Predict & Evaluate | Evaluasi test set, perbandingan 3 model, error analysis, iterasi perbaikan, kesimpulan, video, finalisasi repo (Bab 7–10) | Laporan final + GitHub + video + presentasi |
+| Minggu | Fokus Lifecycle | Aktivitas Utama Proyek Prediksi-Kobong | Deliverable / Artefak Tersimpan |
+|--------|-----------------|----------------------------------------|---------------------------------|
+| **1** | **L** – Learning Problem | Perumusan masalah deteksi dini kebakaran hutan/lahan (*hotspot*) selaras dengan **SDG 13 (Climate Action)** & **SDG 15 (Life on Land)**; pengumpulan data cuaca harian Open-Meteo (`src/ambil_cuaca.py`) dan data titik panas satelit NASA FIRMS VIIRS (`viirs-jpss1_2018_2025_Indonesia.csv`). | Proposal proyek, skrip akuisisi data (`src/ambil_cuaca.py`, `src/cek_data.py`), & dataset mentah di `data/raw/`. **Checkpoint 1** |
+| **2** | **L** – Data Preparation | Exploratory Data Analysis (EDA) ketimpangan kelas (`0.24%` hotspot) dan korelasi fitur meteorologi; *data cleaning*, filter rentang tanggal valid (`2019-01-01` s.d. `2024-11-05`), *stratified split* (70:15:15), standardisasi fitur (`StandardScaler`), serta penyeimbangan kelas training menggunakan **SMOTE**. | `notebooks/01_learning_problem_eda.py`, `notebooks/02_data_preparation.py`, grafik EDA (`reports/figures/`), & dataset siap latih (`data/processed/*_ready.csv`). |
+| **3** | **M** – Model Design | Perancangan dan pelatihan **Model 1 (Baseline ML: Decision Tree)** dan **Model 2 (Advanced ML: SVM RBF dengan 5-Fold Cross Validation)**; analisis *hypothesis space*, *inductive bias*, serta evaluasi awal pada validation set. | `notebooks/03_model_design_baseline_ml.py`, `notebooks/03_model_design_advanced_ml.py`, serta model `baseline_decision_tree.pkl` & `advanced_svm_rbf_5fold.pkl`. **Checkpoint 2** |
+| **4** | **M → O** – Tuning & DL Design | *Hyperparameter tuning* Decision Tree dan SVM RBF menggunakan akselerasi GPU RAPIDS cuML (`src/colab_rapids_runner.ipynb`); perancangan arsitektur **Model 3 (Deep Learning: Multi-Layer Perceptron / MLP PyTorch)** dengan 5-Fold CV dan *sanity check* pelatihan awal. | `notebooks/04_tuning_baseline_ml.py`, `notebooks/04_tuning_advanced_ml.py`, `notebooks/04_deep_learning_design.py`, `tuned_*_rapids.pkl`, & `fig08_dl_sanity_check.png`. |
+| **5** | **O** – Optimization | Optimasi Model 3 (MLP PyTorch): eksperimen *learning rate*, *batch size*, regularisasi (*Dropout* & *Weight Decay*), dan kalibrasi *decision threshold*; pencatatan kurva konvergensi *training vs validation loss/metric*. | `dl_mlp_5fold.pt`, log eksperimen (`reports/dl_history/dl_experiment_summary.csv`, `dl_history.csv`), & kurva belajar (`fig_dl_training_history.png`). **Checkpoint 3** |
+| **6** | **P** – Predict & Evaluate | Evaluasi akhir satu kali pada *unseen test set* (`29.157` baris), pengukuran *inference time*, perbandingan performa ketiga model (Decision Tree, SVM RBF, MLP), analisis kesalahan (*false positive/negative*), serta finalisasi dashboard Streamlit dan dokumentasi repositori. | `src/evaluasi_test_set.py`, laporan metrik (`reports/test_eval/test_metrics.csv` & `.json`), aplikasi `app.py`, & finalisasi `README.md`. |
 
-**Catatan untuk dosen:**
-- Enam minggu memberi ruang tambahan untuk tahap Optimization, tempat mahasiswa biasanya paling banyak mengalami kendala (training deep learning, tuning, overfitting).
-- Tiga checkpoint (akhir minggu 1, 3, dan 5) membantu mendeteksi keterlambatan lebih awal.
+
+**Catatan Evaluasi Alokasi Waktu:**
+- Alokasi dua minggu pada tahap **Optimization (Minggu 4–5)** dimanfaatkan untuk mengatasi tantangan utama pada data *extreme imbalanced* (`0,24%` kelas positif), mulai dari akselerasi *hyperparameter tuning* SVM RBF & Decision Tree menggunakan GPU (RAPIDS cuML) hingga eksperimen stabilitas pelatihan dan kalibrasi *threshold* pada arsitektur Deep Learning (MLP PyTorch).
+- Evaluasi berkala pada setiap titik **Checkpoint (Minggu 1, 3, dan 5)** memastikan validitas integrasi data cuaca dengan label satelit VIIRS serta mencegah terjadinya *data leakage* sebelum pengujian akhir pada *test set*.
 
 ---
 
@@ -1544,24 +1603,25 @@ Referensi resmi: [Transforming our world: the 2030 Agenda for Sustainable Develo
 
 ---
 
-## LAMPIRAN B. FORMULIR PENGAJUAN IDE (DIKUMPULKAN PADA CHECKPOINT 1)
+## Lampiran: Ringkasan Perumusan Ide Proyek (Checkpoint 1)
 
-| Komponen | Isian Mahasiswa |
-|----------|-----------------|
-| Nama / NIM | [ ... ] |
-| Judul ide | [ ... ] |
-| SDG & target yang dipilih | [ ... ] |
-| Masalah nyata yang diangkat | [ ... ] |
-| Tugas ML (Target & jenis tugas) | [ ... ] |
-| Objective & metrik utama | [ ... ] |
-| Dataset (sumber, URL, ukuran, jenis data) | [ ... ] |
-| Rencana tiga model (baseline / advanced / deep learning) | [ ... ] |
-| Risiko & pertimbangan etika (bias, privasi) | [ ... ] |
-| Referensi awal (minimal 2) | [ ... ] |
+| Komponen | Keterangan Proyek |
+|----------|-------------------|
+| **Nama / NIM** | • Adam Noverian (`244311033`)<br>• Fachrozzi Rizky Wibowo (`244311041`) |
+| **Judul Proyek** | Prediksi Risiko Titik Api Harian untuk Peringatan Dini Karhutla di Sumatra dan Kalimantan |
+| **SDG & Target yang Dipilih** | • **SDG Utama:** SDG 13 (*Climate Action*) — Target 13.1 (Memperkuat ketahanan dan kapasitas adaptasi terhadap bahaya terkait iklim dan bencana alam).<br>• **SDG Pendukung:** SDG 15 (*Life on Land*) — Target 15.1 & 15.2 (Konservasi dan pengelolaan berkelanjutan ekosistem daratan serta pencegahan degradasi hutan). |
+| **Masalah Nyata yang Diangkat** | Kebakaran hutan dan lahan (karhutla) di wilayah rawan **Sumatra dan Kalimantan** menimbulkan kerusakan ekosistem, kerugian ekonomi, serta kabut asap. Pemantauan satelit titik panas bersifat reaktif setelah kebakaran terjadi, sehingga dibutuhkan sistem prediksi dini harian berbasis parameter cuaca untuk mendeteksi potensi kemunculan titik api lebih awal. |
+| **Tugas ML (Target & Jenis Tugas)** | **Klasifikasi Biner (*Binary Classification*)** pada data tabular spatio-temporal harian (`194.376` observasi grid koordinat di Sumatra & Kalimantan, periode `2019-01-01` s.d. `2024-11-05`) untuk memprediksi target `is_hotspot` (`0` = tidak ada titik api, `1` = terdeteksi titik api). |
+| **Objective & Metrik Utama** | Memaksimalkan deteksi kemunculan titik api harian pada kondisi kelas yang sangat tidak seimbang (*extreme class imbalance*, rasio positif `0,24%`) guna menekan *false negative*. Metrik utama: **PR-AUC (Average Precision)**, **Recall**, **F1-Score**, dan **ROC-AUC**, disertai evaluasi *inference time*. |
+| **Dataset (Sumber, Ukuran, Jenis Data)** | Data tabular multi-sumber (`dataset_gabungan.csv`, `194.376` baris valid × `10` fitur):<br>1. **Meteorologi Harian:** Open-Meteo Historical Weather API (`data_cuaca_gabungan.csv` — curah hujan, suhu maksimum, evapotranspirasi $ET_0$, kelembapan relatif minimum, kecepatan angin maksimum, *vapour pressure deficit*, dan kelembapan tanah kedalaman 0–7 cm serta 7–28 cm).<br>2. **Titik Panas Satelit:** NASA FIRMS VIIRS JPSS-1 Indonesia (`viirs-jpss1_2018_2025_Indonesia.csv`). |
+| **Rencana Tiga Model** | 1. **Baseline ML:** Decision Tree Classifier (`baseline_decision_tree.pkl`)<br>2. **Advanced ML:** Support Vector Machine dengan kernel RBF & 5-Fold CV (`advanced_svm_rbf_5fold.pkl`, dioptimasi dengan RAPIDS cuML)<br>3. **Deep Learning:** Multi-Layer Perceptron / MLP PyTorch dengan 5-Fold CV (`dl_mlp_5fold.pt`) |
+| **Risiko & Pertimbangan Etika** | • **Bias Ketimpangan Kelas:** Dominasi kelas negatif (`99,76%`) berpotensi membuat model bias; ditangani menggunakan **SMOTE** pada *training set* serta kalibrasi *decision threshold*.<br>• **Keterbatasan Spasial & Temporal:** Data satelit memiliki resolusi grid tertentu dan potensi gangguan tutupan awan.<br>• **Privasi:** Menggunakan data observasi lingkungan terbuka tanpa informasi pribadi individu. |
+| **Referensi Awal** | 1. Gigović, L., Pourghasemi, H. R., Drobnjak, S., & Bai, S. (2019). *Testing a New Ensemble Model Based on SVM and Random Forest in Forest Fire Susceptibility Assessment and Its Mapping in Serbia's Tara National Park*. Forests, 10(5), 408.<br>2. Schroeder, W., Oliva, P., Giglio, L., & Csiszar, I. A. (2014). *The New VIIRS 375 m active fire detection data product: Algorithm description and initial assessment*. Remote Sensing of Environment, 143, 85–96. |
+
 
 **Kriteria persetujuan dosen:**
-- [ ] Ide berasal dari mahasiswa dan tidak duplikat
-- [ ] Selaras jelas dengan satu SDG dan targetnya
-- [ ] Dapat dirumuskan sebagai masalah ML dengan target yang jelas
-- [ ] Dataset tersedia, legal/etis digunakan, dan cukup besar
-- [ ] Layak untuk tiga model termasuk deep learning dalam 6 minggu
+- [x] Ide berasal dari mahasiswa dan tidak duplikat
+- [x] Selaras jelas dengan satu SDG dan targetnya
+- [x] Dapat dirumuskan sebagai masalah ML dengan target yang jelas
+- [x] Dataset tersedia, legal/etis digunakan, dan cukup besar
+- [x] Layak untuk tiga model termasuk deep learning dalam 6 minggu
