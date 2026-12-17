@@ -15,10 +15,7 @@ import torch.nn as nn
 from urllib3.util.retry import Retry
 
 from src.spatial_utils import (
-    aggregate_peak_admin_by_date,
-    aggregate_regional_risk,
     build_grid_choropleth_geojson,
-    load_administrative_boundaries,
     render_choropleth_map,
 )
 
@@ -36,7 +33,6 @@ st.set_page_config(
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data" / "processed"
-SPATIAL_DIR = BASE_DIR / "data" / "spatial"
 MODELS_DIR = BASE_DIR / "models"
 
 DATA_PATH = DATA_DIR / "dataset_gabungan.csv"
@@ -385,18 +381,6 @@ def render_risk_legend(threshold: float) -> None:
     cols[4].markdown("⚪ **Tidak Ada Data / Laut**")
 
 
-def select_choropleth_mode(admin_gdf, admin_msg: str, info_suffix: str, radio_key: str) -> str:
-    if admin_gdf is not None:
-        return st.radio(
-            "Jenis Choropleth Wilayah:",
-            options=["Choropleth Administratif (Kabupaten/Kota)", "Sub-Grid Choropleth 6×6 (0.33°×0.33°)"],
-            horizontal=True,
-            key=radio_key,
-        )
-    st.info(f"ℹ️ **Menggunakan Sub-Grid Choropleth 6×6 (0.33°×0.33°, ~37×37 km)** karena {admin_msg} {info_suffix}")
-    return "Sub-Grid Choropleth 6×6 (0.33°×0.33°)"
-
-
 # ============================================================
 # 5. RENDER TIAP TAB UTAMA
 # ============================================================
@@ -408,8 +392,6 @@ def render_tab_prediksi(
     soil_hist_map: pd.DataFrame,
     land_coords: set[tuple[float, float]],
     land_coords_tuple: tuple[tuple[float, float], ...],
-    admin_gdf,
-    admin_msg: str,
 ) -> None:
     st.subheader("Prakiraan Risiko Titik Panas di Masa Depan")
     st.caption(
@@ -480,22 +462,16 @@ def render_tab_prediksi(
         "<b>Catatan:</b> {catatan_representasi}"
     )
 
-    jenis_choropleth = select_choropleth_mode(
-        admin_gdf, admin_msg, f"Sumber cuaca aktif: **{sumber_cuaca}**.", "jenis_choropleth_pred"
+    st.caption(f"Sub-Grid Choropleth 6×6 (0.33°×0.33°, ~37×37 km) — Sumber cuaca aktif: **{sumber_cuaca}**.")
+    geojson_data, table_wilayah = build_grid_choropleth_geojson(
+        df_view,
+        threshold=th,
+        land_coords=land_coords,
+        step_deg=2.0,
+        subdivide=6,
+        predict_fn=lambda sub_df: predict_hotspot_proba(sub_df, artifacts),
+        include_ocean=False,
     )
-    if jenis_choropleth.startswith("Choropleth Administratif") and admin_gdf is not None:
-        merged_gdf, table_wilayah = aggregate_peak_admin_by_date(df_fc, admin_gdf, th)
-        geojson_data = merged_gdf.__geo_interface__
-    else:
-        geojson_data, table_wilayah = build_grid_choropleth_geojson(
-            df_view,
-            threshold=th,
-            land_coords=land_coords,
-            step_deg=2.0,
-            subdivide=6,
-            predict_fn=lambda sub_df: predict_hotspot_proba(sub_df, artifacts),
-            include_ocean=False,
-        )
 
     if table_wilayah.empty:
         st.warning("Tidak ada wilayah dengan data prediksi yang valid.")
@@ -562,8 +538,6 @@ def render_tab_historis(
     df_hist: pd.DataFrame,
     threshold: float,
     land_coords: set[tuple[float, float]],
-    admin_gdf,
-    admin_msg: str,
 ) -> None:
     st.subheader("Peta Riwayat Persebaran Titik Panas (Data Historis)")
 
@@ -630,25 +604,16 @@ def render_tab_historis(
         "<b>Catatan:</b> {catatan_representasi}"
     )
 
-    jenis_choropleth_hist = select_choropleth_mode(
-        admin_gdf, admin_msg, f"Periode aktif: **{periode_label}**.", "jenis_choropleth_hist"
+    st.caption(f"Sub-Grid Choropleth 6×6 (0.33°×0.33°, ~37×37 km) — Periode aktif: **{periode_label}**.")
+    geojson_hist, table_hist_wilayah = build_grid_choropleth_geojson(
+        lokasi_hist,
+        threshold=threshold,
+        land_coords=land_coords,
+        step_deg=2.0,
+        subdivide=6,
+        predict_fn=None,
+        include_ocean=False,
     )
-    if jenis_choropleth_hist.startswith("Choropleth Administratif") and admin_gdf is not None:
-        merged_hist_gdf, table_hist_wilayah = aggregate_regional_risk(
-            # pyrefly: ignore[unexpected-keyword]
-            lokasi_hist, admin_gdf, danger_threshold=threshold
-        )
-        geojson_hist = merged_hist_gdf.__geo_interface__
-    else:
-        geojson_hist, table_hist_wilayah = build_grid_choropleth_geojson(
-            lokasi_hist,
-            threshold=threshold,
-            land_coords=land_coords,
-            step_deg=2.0,
-            subdivide=6,
-            predict_fn=None,
-            include_ocean=False,
-        )
 
     if table_hist_wilayah.empty:
         st.warning("Tidak ada wilayah daratan dengan data historis yang valid untuk filter ini.")
@@ -828,7 +793,6 @@ def main() -> None:
         for r in soil_hist_map[soil_hist_map["soil_moisture_0_to_7cm_mean"] > 0].itertuples()
     }
     land_coords_tuple = tuple(sorted(land_coords))
-    admin_gdf, admin_msg = load_administrative_boundaries(SPATIAL_DIR)
 
     render_sidebar(artifacts["threshold"])
 
@@ -840,10 +804,10 @@ def main() -> None:
     ])
 
     with tab_prediksi:
-        render_tab_prediksi(df_hist, artifacts, soil_hist_map, land_coords, land_coords_tuple, admin_gdf, admin_msg)
+        render_tab_prediksi(df_hist, artifacts, soil_hist_map, land_coords, land_coords_tuple)
 
     with tab_historis:
-        render_tab_historis(df_hist, artifacts["threshold"], land_coords, admin_gdf, admin_msg)
+        render_tab_historis(df_hist, artifacts["threshold"], land_coords)
 
     with tab_pola:
         render_tab_pola(df_hist)

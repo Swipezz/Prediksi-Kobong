@@ -56,7 +56,7 @@ def pr_auc_gpu(y_true, y_score):
 
 def f1_score_gpu(y_true, y_pred):
     """Menghitung F1-Score di GPU tanpa sklearn."""
-    yt = y_true.astype(cp.int32)
+    yt = y_true.astype(cp.int32)contoh
     yp = y_pred.astype(cp.int32)
     tp = float(cp.sum((yt == 1) & (yp == 1)))
     fp = float(cp.sum((yt == 0) & (yp == 1)))
