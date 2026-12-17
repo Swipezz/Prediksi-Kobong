@@ -6,17 +6,17 @@ import joblib
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import pydeck as pdk
 import requests
+from requests.adapters import HTTPAdapter
 import seaborn as sns
 import streamlit as st
 import torch
 import torch.nn as nn
+from urllib3.util.retry import Retry
 
 from src.spatial_utils import (
     aggregate_peak_admin_by_date,
     aggregate_regional_risk,
-    assign_regions_to_predictions,
     build_grid_choropleth_geojson,
     load_administrative_boundaries,
     render_choropleth_map,
@@ -24,7 +24,7 @@ from src.spatial_utils import (
 
 
 # ============================================================
-# KONFIGURASI HALAMAN
+# KONFIGURASI HALAMAN & KONSTANTA
 # ============================================================
 
 st.set_page_config(
@@ -47,7 +47,6 @@ MLP_MODEL_PATH = MODELS_DIR / "dl_mlp_5fold.pt"
 
 # Aset yang diunduh otomatis dari Google Drive menggunakan .streamlit/secrets.toml [gdrive]
 GDRIVE_ASSETS = {
-    # data/processed/
     "dataset_id": (DATA_PATH, True),
     "feature_columns_id": (FEATURES_PATH, True),
     "imputer_medians_id": (MEDIANS_PATH, True),
@@ -59,8 +58,6 @@ GDRIVE_ASSETS = {
     "x_test_ready_id": (DATA_DIR / "X_test_ready.csv", False),
     "y_test_ready_id": (DATA_DIR / "y_test_ready.csv", False),
     "split_metadata_id": (DATA_DIR / "split_metadata.pkl", False),
-
-    # models/
     "dl_mlp_id": (MLP_MODEL_PATH, True),
     "advanced_mlp_id": (MODELS_DIR / "advanced_mlp_5fold.pt", False),
     "advanced_svm_id": (MODELS_DIR / "advanced_svm_rbf_5fold_rapids.pkl", False),
@@ -68,9 +65,6 @@ GDRIVE_ASSETS = {
     "baseline_decision_tree_id": (MODELS_DIR / "baseline_decision_tree_rapids.pkl", False),
     "tuned_svm_id": (MODELS_DIR / "tuned_svm_rbf_5fold_rapids.pkl", False),
 }
-
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
 NAMA_BULAN = {
     1: "Januari", 2: "Februari", 3: "Maret", 4: "April",
@@ -84,14 +78,10 @@ NAMA_BULAN_SINGKAT = {
     9: "Sep", 10: "Okt", 11: "Nov", 12: "Des",
 }
 
-HEATMAP_COLOR_RANGE = [
-    [34, 197, 94, 40],
-    [163, 230, 53, 120],
-    [250, 204, 21, 170],
-    [249, 115, 22, 210],
-    [239, 68, 68, 240],
-    [185, 28, 28, 255],
-]
+
+# ============================================================
+# 1. MANAJEMEN ASET GOOGLE DRIVE
+# ============================================================
 
 
 def get_gdrive_file_id(secret_key: str) -> str:
@@ -112,10 +102,8 @@ def get_gdrive_file_id(secret_key: str) -> str:
 def ensure_gdrive_file(file_id: str, output_path: Path, label: str) -> bool:
     """Unduh satu file Google Drive jika file lokal belum tersedia."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-
     if output_path.is_file() and output_path.stat().st_size > 0:
         return True
-
     if not file_id:
         return False
 
@@ -123,44 +111,40 @@ def ensure_gdrive_file(file_id: str, output_path: Path, label: str) -> bool:
         import gdown
 
         with st.spinner(f"Mengunduh {label} dari Google Drive..."):
-            result = gdown.download(
-                id=file_id,
-                output=str(output_path),
-                quiet=False,
-            )
+            result = gdown.download(id=file_id, output=str(output_path), quiet=False)
 
         if result and output_path.is_file() and output_path.stat().st_size > 0:
             return True
 
-        if output_path.exists() and output_path.stat().st_size == 0:
-            output_path.unlink(missing_ok=True)
+        output_path.unlink(missing_ok=True)
         st.error(
             f"Gagal mengunduh **{label}**. Periksa File ID di `.streamlit/secrets.toml` "
             "dan pastikan akses Google Drive diatur ke *Anyone with the link – Viewer*."
         )
         return False
     except Exception as exc:
-        if output_path.exists() and output_path.stat().st_size == 0:
-            output_path.unlink(missing_ok=True)
+        output_path.unlink(missing_ok=True)
         st.error(f"Gagal mengunduh **{label}**: {exc}")
         return False
 
 
 def download_drive_assets() -> bool:
     """Unduh aset model & data dari Google Drive ke folder lokal bila belum ada."""
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    MODELS_DIR.mkdir(parents=True, exist_ok=True)
+
     required_ok = True
     for secret_key, (output_path, required) in GDRIVE_ASSETS.items():
         file_id = get_gdrive_file_id(secret_key)
         if not file_id and not required:
             continue
-        downloaded = ensure_gdrive_file(file_id, output_path, output_path.name)
-        if required and not downloaded:
+        if not ensure_gdrive_file(file_id, output_path, output_path.name) and required:
             required_ok = False
     return required_ok
 
 
 # ============================================================
-# MODEL DEEP LEARNING (5-FOLD TABULAR MLP)
+# 2. MODEL DEEP LEARNING (5-FOLD TABULAR MLP)
 # ============================================================
 
 
@@ -168,18 +152,9 @@ class TabularMLP(nn.Module):
     def __init__(self, input_dim: int):
         super().__init__()
         self.net = nn.Sequential(
-            nn.Linear(input_dim, 128),
-            nn.BatchNorm1d(128),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(128, 64),
-            nn.BatchNorm1d(64),
-            nn.ReLU(),
-            nn.Dropout(0.3),
-            nn.Linear(64, 32),
-            nn.BatchNorm1d(32),
-            nn.ReLU(),
-            nn.Dropout(0.2),
+            nn.Linear(input_dim, 128), nn.BatchNorm1d(128), nn.ReLU(), nn.Dropout(0.3),
+            nn.Linear(128, 64), nn.BatchNorm1d(64), nn.ReLU(), nn.Dropout(0.3),
+            nn.Linear(64, 32), nn.BatchNorm1d(32), nn.ReLU(), nn.Dropout(0.2),
             nn.Linear(32, 1),
         )
 
@@ -188,7 +163,7 @@ class TabularMLP(nn.Module):
 
 
 @st.cache_resource(show_spinner="Memuat model AI (5-Fold Deep Learning)...")
-def load_ai_artifacts():
+def load_ai_artifacts() -> dict | None:
     if not (MLP_MODEL_PATH.exists() and SCALER_PATH.exists() and FEATURES_PATH.exists()):
         return None
 
@@ -216,9 +191,7 @@ def load_ai_artifacts():
 
 def predict_hotspot_proba(df_input: pd.DataFrame, artifacts: dict) -> np.ndarray:
     """Menghitung probabilitas hotspot (0..1) menggunakan ensemble 5-Fold MLP."""
-    cols = artifacts["feature_cols"]
-    X_df = df_input[cols].copy()
-
+    X_df = df_input[artifacts["feature_cols"]].copy()
     if artifacts["medians"] is not None:
         X_df = X_df.fillna(artifacts["medians"])
     X_df = X_df.fillna(0.0)
@@ -226,113 +199,31 @@ def predict_hotspot_proba(df_input: pd.DataFrame, artifacts: dict) -> np.ndarray
     X_scaled = artifacts["scaler"].transform(X_df).astype(np.float32)
     xt = torch.from_numpy(X_scaled)
 
-    fold_preds = []
     with torch.no_grad():
-        for model in artifacts["models"]:
-            logits = model(xt).squeeze(1)
-            fold_preds.append(torch.sigmoid(logits).numpy())
-
+        fold_preds = [
+            torch.sigmoid(model(xt).squeeze(1)).numpy()
+            for model in artifacts["models"]
+        ]
     return np.mean(fold_preds, axis=0)
 
 
-# ============================================================
-# HELPER STATUS RISIKO & PETA RIWAYAT
-# ============================================================
-
-
-def label_risiko_proba(prob: float, threshold: float = 0.76) -> tuple[str, list[int]]:
+def label_risiko_proba(prob: float, threshold: float = 0.76) -> str:
     if prob >= threshold:
-        return "🔴 Bahaya (Potensi Hotspot)", [239, 68, 68, 235]
-    elif prob >= 0.50:
-        return "🟠 Siaga", [249, 115, 22, 220]
-    elif prob >= 0.25:
-        return "🟡 Waspada", [250, 204, 21, 200]
-    return "🟢 Aman", [34, 197, 94, 170]
-
-
-def label_risiko_historis(jumlah_hotspot: int) -> tuple[str, list[int]]:
-    if jumlah_hotspot == 0:
-        return "🟢 Aman (0 Hotspot)", [34, 197, 94, 175]
-    elif jumlah_hotspot <= 5:
-        return "🟡 Waspada (1–5 Hotspot)", [250, 204, 21, 200]
-    elif jumlah_hotspot <= 15:
-        return "🟠 Siaga (6–15 Hotspot)", [249, 115, 22, 220]
-    return "🔴 Bahaya (>15 Hotspot)", [239, 68, 68, 240]
-
-
-def render_peta_risiko(
-    df_map: pd.DataFrame,
-    weight_col: str,
-    mode_tampilan: str,
-    tooltip_html: str,
-    radius_col: str = "radius",
-    color_col: str = "warna",
-):
-    center_lat = float(df_map["latitude"].mean())
-    center_lon = float(df_map["longitude"].mean())
-    layers = []
-
-    if mode_tampilan in ("Heatmap + Titik Penanda", "Heatmap Saja (Zona Rawan)"):
-        layers.append(
-            pdk.Layer(
-                "HeatmapLayer",
-                data=df_map,
-                get_position=["longitude", "latitude"],
-                get_weight=weight_col,
-                aggregation="SUM",
-                radius_pixels=68,
-                intensity=1.4,
-                threshold=0.05,
-                color_range=HEATMAP_COLOR_RANGE,
-            )
-        )
-
-    if mode_tampilan in ("Heatmap + Titik Penanda", "Titik Penanda Saja"):
-        layers.append(
-            pdk.Layer(
-                "ScatterplotLayer",
-                data=df_map,
-                get_position=["longitude", "latitude"],
-                get_color=color_col,
-                get_radius=radius_col,
-                pickable=True,
-                auto_highlight=True,
-                stroked=True,
-                get_line_color=[255, 255, 255, 200],
-                line_width_min_pixels=1,
-            )
-        )
-
-    deck = pdk.Deck(
-        layers=layers,
-        initial_view_state=pdk.ViewState(
-            latitude=center_lat,
-            longitude=center_lon,
-            zoom=5.1,
-            pitch=0,
-        ),
-        tooltip={
-            "html": tooltip_html,
-            "style": {
-                "backgroundColor": "#0f172a",
-                "color": "white",
-                "fontSize": "13px",
-                "padding": "10px",
-                "borderRadius": "8px",
-            },
-        },
-        map_style="https://basemaps.cartocdn.com/gl/positron-gl-style/style.json",
-    )
-    st.pydeck_chart(deck, width="stretch")
+        return "🔴 Bahaya (Potensi Hotspot)"
+    if prob >= 0.50:
+        return "🟠 Siaga"
+    if prob >= 0.25:
+        return "🟡 Waspada"
+    return "🟢 Aman"
 
 
 # ============================================================
-# LOAD DATA HISTORIS & PRAKIRAAN OPEN-METEO
+# 3. DATA HISTORIS & PRAKIRAAN OPEN-METEO
 # ============================================================
 
 
 @st.cache_data(show_spinner="Memuat data historis cuaca & hotspot...")
-def load_historical_data():
+def load_historical_data() -> pd.DataFrame:
     df = pd.read_csv(DATA_PATH)
     df["date"] = pd.to_datetime(df["date"])
     df["tahun"] = df["date"].dt.year
@@ -342,101 +233,97 @@ def load_historical_data():
 
 @st.cache_data(ttl=3600, show_spinner="Mengambil prakiraan cuaca dari Open-Meteo...")
 def fetch_openmeteo_forecast(coords_tuple: tuple[tuple[float, float], ...], forecast_days: int) -> pd.DataFrame:
+    """Ambil prakiraan cuaca Open-Meteo per batch kecil agar stabil dan bebas timeout."""
     url = "https://api.open-meteo.com/v1/forecast"
     all_rows = []
-    chunk_size = 18
+    chunk_size = 4
 
-    for i in range(0, len(coords_tuple), chunk_size):
-        chunk = coords_tuple[i : i + chunk_size]
-        lats = ",".join(str(c[0]) for c in chunk)
-        lons = ",".join(str(c[1]) for c in chunk)
+    session = requests.Session()
+    retry_cfg = Retry(
+        total=2,
+        backoff_factor=0.8,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=["GET"],
+    )
+    session.mount("https://", HTTPAdapter(max_retries=retry_cfg))
 
-        params = {
-            "latitude": lats,
-            "longitude": lons,
-            "forecast_days": forecast_days,
-            "timezone": "Asia/Jakarta",
-            "daily": ",".join([
-                "precipitation_sum",
-                "temperature_2m_max",
-                "et0_fao_evapotranspiration",
-                "relative_humidity_2m_min",
-                "wind_speed_10m_max",
-                "vapour_pressure_deficit_max",
-            ]),
-            "hourly": ",".join([
-                "soil_moisture_0_to_1cm",
-                "soil_moisture_1_to_3cm",
-                "soil_moisture_3_to_9cm",
-                "soil_moisture_9_to_27cm",
-            ]),
-        }
+    try:
+        for i in range(0, len(coords_tuple), chunk_size):
+            chunk = coords_tuple[i : i + chunk_size]
+            params = {
+                "latitude": ",".join(str(c[0]) for c in chunk),
+                "longitude": ",".join(str(c[1]) for c in chunk),
+                "forecast_days": forecast_days,
+                "timezone": "Asia/Jakarta",
+                "daily": ",".join([
+                    "precipitation_sum",
+                    "temperature_2m_max",
+                    "et0_fao_evapotranspiration",
+                    "relative_humidity_2m_min",
+                    "wind_speed_10m_max",
+                    "vapour_pressure_deficit_max",
+                ]),
+                "hourly": ",".join([
+                    "soil_moisture_0_to_1cm",
+                    "soil_moisture_1_to_3cm",
+                    "soil_moisture_3_to_9cm",
+                    "soil_moisture_9_to_27cm",
+                ]),
+            }
 
-        resp = requests.get(url, params=params, timeout=20)
-        resp.raise_for_status()
-        payload = resp.json()
-        if isinstance(payload, dict):
-            payload = [payload]
+            resp = session.get(url, params=params, timeout=(10, 30))
+            resp.raise_for_status()
+            payload = resp.json()
+            if isinstance(payload, dict):
+                payload = [payload]
 
-        for (req_lat, req_lon), item in zip(chunk, payload):
-            daily = item.get("daily", {})
-            dates = daily.get("time", [])
-            hourly = item.get("hourly", {})
+            for (req_lat, req_lon), item in zip(chunk, payload):
+                daily = item.get("daily", {})
+                dates = daily.get("time", [])
+                hourly = item.get("hourly", {})
 
-            sm_0_7_daily = [np.nan] * len(dates)
-            sm_7_28_daily = [np.nan] * len(dates)
-            if hourly.get("time"):
-                hdf = pd.DataFrame({
-                    "date": pd.to_datetime(hourly["time"]).strftime("%Y-%m-%d"),
-                    "sm0": hourly.get("soil_moisture_0_to_1cm"),
-                    "sm1": hourly.get("soil_moisture_1_to_3cm"),
-                    "sm3": hourly.get("soil_moisture_3_to_9cm"),
-                    "sm9": hourly.get("soil_moisture_9_to_27cm"),
-                })
-                hdf["sm_0_7"] = hdf[["sm0", "sm1", "sm3"]].mean(axis=1)
-                h_agg = hdf.groupby("date", as_index=False).agg(
-                    sm_0_7=("sm_0_7", "mean"),
-                    sm_9_27=("sm9", "mean"),
-                ).set_index("date")
-                sm_0_7_daily = [
-                    float(h_agg.loc[d, "sm_0_7"]) if d in h_agg.index else np.nan
-                    for d in dates
-                ]
-                sm_7_28_daily = [
-                    float(h_agg.loc[d, "sm_9_27"]) if d in h_agg.index else np.nan
-                    for d in dates
-                ]
+                sm_0_7_daily = [np.nan] * len(dates)
+                sm_7_28_daily = [np.nan] * len(dates)
+                if hourly.get("time"):
+                    hdf = pd.DataFrame({
+                        "date": pd.to_datetime(hourly["time"]).strftime("%Y-%m-%d"),
+                        "sm0": hourly.get("soil_moisture_0_to_1cm"),
+                        "sm1": hourly.get("soil_moisture_1_to_3cm"),
+                        "sm3": hourly.get("soil_moisture_3_to_9cm"),
+                        "sm9": hourly.get("soil_moisture_9_to_27cm"),
+                    })
+                    hdf["sm_0_7"] = hdf[["sm0", "sm1", "sm3"]].mean(axis=1)
+                    h_agg = hdf.groupby("date", as_index=False).agg(
+                        sm_0_7=("sm_0_7", "mean"),
+                        sm_9_27=("sm9", "mean"),
+                    ).set_index("date")
+                    sm_0_7_daily = [float(h_agg.loc[d, "sm_0_7"]) if d in h_agg.index else np.nan for d in dates]
+                    sm_7_28_daily = [float(h_agg.loc[d, "sm_9_27"]) if d in h_agg.index else np.nan for d in dates]
 
-            for d_idx, d_str in enumerate(dates):
-                all_rows.append({
-                    "latitude": req_lat,
-                    "longitude": req_lon,
-                    "date": d_str,
-                    "precipitation_sum": daily["precipitation_sum"][d_idx],
-                    "temperature_2m_max": daily["temperature_2m_max"][d_idx],
-                    "et0_fao_evapotranspiration": daily["et0_fao_evapotranspiration"][d_idx],
-                    "relative_humidity_2m_min": daily["relative_humidity_2m_min"][d_idx],
-                    "wind_speed_10m_max": daily["wind_speed_10m_max"][d_idx],
-                    "vapour_pressure_deficit_max": daily["vapour_pressure_deficit_max"][d_idx],
-                    "soil_moisture_0_to_7cm_mean": sm_0_7_daily[d_idx],
-                    "soil_moisture_7_to_28cm_mean": sm_7_28_daily[d_idx],
-                })
+                for d_idx, d_str in enumerate(dates):
+                    all_rows.append({
+                        "latitude": req_lat,
+                        "longitude": req_lon,
+                        "date": d_str,
+                        "precipitation_sum": daily["precipitation_sum"][d_idx],
+                        "temperature_2m_max": daily["temperature_2m_max"][d_idx],
+                        "et0_fao_evapotranspiration": daily["et0_fao_evapotranspiration"][d_idx],
+                        "relative_humidity_2m_min": daily["relative_humidity_2m_min"][d_idx],
+                        "wind_speed_10m_max": daily["wind_speed_10m_max"][d_idx],
+                        "vapour_pressure_deficit_max": daily["vapour_pressure_deficit_max"][d_idx],
+                        "soil_moisture_0_to_7cm_mean": sm_0_7_daily[d_idx],
+                        "soil_moisture_7_to_28cm_mean": sm_7_28_daily[d_idx],
+                    })
+    finally:
+        session.close()
 
     return pd.DataFrame(all_rows)
 
 
-def build_seasonal_projection(
-    df_hist: pd.DataFrame,
-    target_month: int,
-    delta_temp: float = 0.0,
-    rain_factor: float = 1.0,
-    delta_rh: float = 0.0,
-    delta_wind: float = 0.0,
-    soil_factor: float = 1.0,
-) -> pd.DataFrame:
+def build_seasonal_projection(df_hist: pd.DataFrame, target_month: int) -> pd.DataFrame:
     """Fallback proyeksi cuaca per koordinat berdasarkan rata-rata historis bulan berjalan."""
     sub = df_hist[df_hist["bulan"] == target_month]
-    agg = sub.groupby(["latitude", "longitude"], as_index=False)[[
+    return sub.groupby(["latitude", "longitude"], as_index=False)[[
         "precipitation_sum",
         "temperature_2m_max",
         "et0_fao_evapotranspiration",
@@ -446,122 +333,84 @@ def build_seasonal_projection(
         "soil_moisture_0_to_7cm_mean",
         "soil_moisture_7_to_28cm_mean",
     ]].mean()
-    agg["temperature_2m_max"] = (agg["temperature_2m_max"] + delta_temp).clip(18.0, 45.0)
-    agg["precipitation_sum"] = (agg["precipitation_sum"] * rain_factor).clip(lower=0.0)
-    agg["relative_humidity_2m_min"] = (agg["relative_humidity_2m_min"] + delta_rh).clip(15.0, 100.0)
-    agg["wind_speed_10m_max"] = (agg["wind_speed_10m_max"] + delta_wind).clip(lower=0.5)
-    agg["soil_moisture_0_to_7cm_mean"] = (agg["soil_moisture_0_to_7cm_mean"] * soil_factor).clip(0.0, 0.8)
-    agg["soil_moisture_7_to_28cm_mean"] = (agg["soil_moisture_7_to_28cm_mean"] * soil_factor).clip(0.0, 0.8)
-    return agg
+
+
+def format_openmeteo_error(err: Exception) -> str:
+    """Ubah exception jaringan menjadi pesan ramah pengguna."""
+    if isinstance(err, requests.Timeout):
+        return "Layanan cuaca Open-Meteo sedang lambat merespons."
+    if isinstance(err, requests.ConnectionError):
+        return "Koneksi internet ke layanan cuaca Open-Meteo sedang terputus atau dibatasi."
+    if isinstance(err, requests.HTTPError):
+        return "Server Open-Meteo sedang sibuk atau membatasi permintaan sementara."
+    return "Layanan cuaca live Open-Meteo sedang tidak tersedia saat ini."
 
 
 # ============================================================
-# HEADER & INISIALISASI (GOOGLE DRIVE + LOCAL)
+# 4. KOMPONEN UI BERSAMA (SIDEBAR & CHOROPLETH)
 # ============================================================
 
-st.title("🔥 Peta & Prediksi Risiko Kebakaran Lahan (Prediksi-Kobong)")
-st.markdown(
-    "Pantau **prediksi titik panas masa depan** menggunakan model **AI 5-Fold Deep Learning**, "
-    "dilengkapi **peta Choropleth wilayah**, peta riwayat hotspot, pola musim, dan simulasi cuaca."
-)
 
-if not download_drive_assets():
-    st.error(
-        "Aset utama belum lengkap. Pastikan `.streamlit/secrets.toml` bagian `[gdrive]` "
-        "berisi `dataset_id`, `feature_columns_id`, `imputer_medians_id`, `scaler_id`, dan `dl_mlp_id`."
+def render_sidebar(threshold: float) -> None:
+    st.sidebar.title("🔥 Prediksi-Kobong")
+    st.sidebar.caption("Sistem Pemantauan & Prediksi Risiko Titik Panas Sumatra & Kalimantan")
+    st.sidebar.success(
+        "**Model Aktif:** 5-Fold Deep Learning (Tabular MLP)\n\n"
+        "Menampilkan **peta Choropleth wilayah** agar sebaran risiko lebih mudah dibaca."
     )
-    st.stop()
-
-if not DATA_PATH.exists():
-    st.error(f"Dataset tidak ditemukan di `{DATA_PATH}`.")
-    st.stop()
-
-df_hist = load_historical_data()
-artifacts = load_ai_artifacts()
-if artifacts is None:
-    st.error("Gagal memuat model `models/dl_mlp_5fold.pt` atau artefak preprocessing.")
-    st.stop()
-
-coords_list = tuple(
-    sorted(
-        {(float(r.latitude), float(r.longitude)) for r in df_hist[["latitude", "longitude"]].drop_duplicates().itertuples()}
+    st.sidebar.divider()
+    st.sidebar.subheader("🚦 Legenda Risiko Wilayah")
+    st.sidebar.markdown(
+        "- 🟢 **Rendah:** 0 – 24.9%\n"
+        "- 🟡 **Waspada:** 25 – 49.9%\n"
+        "- 🟠 **Siaga:** 50 – 75.9%\n"
+        f"- 🔴 **Bahaya:** ≥ {threshold * 100:.0f}%\n"
+        "- ⚪ **Tidak Ada Data / Laut**"
     )
-)
-
-soil_hist_map = df_hist.groupby(["latitude", "longitude"], as_index=False)[[
-    "soil_moisture_0_to_7cm_mean",
-    "soil_moisture_7_to_28cm_mean",
-]].mean()
-land_coords = {
-    (round(float(r.latitude), 4), round(float(r.longitude), 4))
-    for r in soil_hist_map[soil_hist_map["soil_moisture_0_to_7cm_mean"] > 0].itertuples()
-}
-land_coords_tuple = tuple(sorted(land_coords))
-
-admin_gdf, admin_msg = load_administrative_boundaries(SPATIAL_DIR)
+    st.sidebar.divider()
+    st.sidebar.info(
+        "**Panduan Singkat:**\n"
+        "1. **Tab 1:** Prediksi risiko 1–7 hari ke depan dari Open-Meteo + AI (Peta Choropleth).\n"
+        "2. **Tab 2:** Riwayat hotspot 2019–2026 (Peta Choropleth).\n"
+        "3. **Tab 3 & 4:** Pola musim & simulasi cuaca."
+    )
 
 
-# ============================================================
-# SIDEBAR INFORMASI & PENGATURAN
-# ============================================================
+def render_risk_legend(threshold: float) -> None:
+    cols = st.columns(5)
+    cols[0].markdown("🟢 **Rendah:** 0–24.9%")
+    cols[1].markdown("🟡 **Waspada:** 25–49.9%")
+    cols[2].markdown("🟠 **Siaga:** 50–75.9%")
+    cols[3].markdown(f"🔴 **Bahaya:** ≥ {threshold * 100:.0f}%")
+    cols[4].markdown("⚪ **Tidak Ada Data / Laut**")
 
-st.sidebar.title("🔥 Prediksi-Kobong")
-st.sidebar.caption("Sistem Pemantauan & Prediksi Risiko Titik Panas Sumatra & Kalimantan")
 
-st.sidebar.success(
-    f"✅ **Model AI Aktif:** 5-Fold Tabular MLP\n\n"
-    f"**Ambang Bahaya:** {artifacts['threshold']*100:.0f}%\n\n"
-    f"**Cakupan:** {len(land_coords)} Titik Daratan (Sub-Grid 0.33°×0.33°)"
-)
-
-st.sidebar.divider()
-st.sidebar.subheader("🚦 Legenda Risiko Wilayah")
-st.sidebar.markdown(
-    "- 🟢 **Rendah:** 0 – 24.9%\n"
-    "- 🟡 **Waspada:** 25 – 49.9%\n"
-    "- 🟠 **Siaga:** 50 – 75.9%\n"
-    f"- 🔴 **Bahaya:** ≥ {artifacts['threshold']*100:.0f}%\n"
-    "- ⚪ **Tidak Ada Data / Laut**"
-)
-
-st.sidebar.divider()
-st.sidebar.subheader("🗺️ Pengaturan Peta Riwayat (Tab 2)")
-mode_peta = st.sidebar.radio(
-    "Mode Tampilan Peta Riwayat",
-    options=[
-        "Heatmap + Titik Penanda",
-        "Heatmap Saja (Zona Rawan)",
-        "Titik Penanda Saja",
-    ],
-    index=0,
-    help="Berlaku untuk Tab 2 (Peta Riwayat 2019–2026). Tab 1 menggunakan Peta Choropleth wilayah.",
-)
-
-st.sidebar.divider()
-st.sidebar.info(
-    "**Panduan Singkat:**\n"
-    "1. **Tab 1:** Prediksi risiko 1–7 hari ke depan dari Open-Meteo + AI.\n"
-    "2. **Tab 2:** Riwayat hotspot 2019–2026.\n"
-    "3. **Tab 3 & 4:** Pola musim & simulasi cuaca."
-)
+def select_choropleth_mode(admin_gdf, admin_msg: str, info_suffix: str, radio_key: str) -> str:
+    if admin_gdf is not None:
+        return st.radio(
+            "Jenis Choropleth Wilayah:",
+            options=["Choropleth Administratif (Kabupaten/Kota)", "Sub-Grid Choropleth 6×6 (0.33°×0.33°)"],
+            horizontal=True,
+            key=radio_key,
+        )
+    st.info(f"ℹ️ **Menggunakan Sub-Grid Choropleth 6×6 (0.33°×0.33°, ~37×37 km)** karena {admin_msg} {info_suffix}")
+    return "Sub-Grid Choropleth 6×6 (0.33°×0.33°)"
 
 
 # ============================================================
-# TAB UTAMA
+# 5. RENDER TIAP TAB UTAMA
 # ============================================================
 
-tab_prediksi, tab_historis, tab_pola, tab_simulasi = st.tabs([
-    "🔮 Prediksi Masa Depan (AI)",
-    "🗺️ Peta Riwayat (2019–2026)",
-    "📊 Pola Musim & Cuaca",
-    "🧪 Cek Cuaca Sendiri",
-])
 
-
-# ============================================================
-# TAB 1: PREDIKSI MASA DEPAN (AI 5-FOLD DEEP LEARNING)
-# ============================================================
-with tab_prediksi:
+def render_tab_prediksi(
+    df_hist: pd.DataFrame,
+    artifacts: dict,
+    soil_hist_map: pd.DataFrame,
+    land_coords: set[tuple[float, float]],
+    land_coords_tuple: tuple[tuple[float, float], ...],
+    admin_gdf,
+    admin_msg: str,
+) -> None:
     st.subheader("Prakiraan Risiko Titik Panas di Masa Depan")
     st.caption(
         "Model AI membaca prakiraan cuaca (suhu, kelembapan, curah hujan, angin, penguapan, dan kelembapan tanah) "
@@ -593,18 +442,22 @@ with tab_prediksi:
             .groupby(["latitude", "longitude"], as_index=False)
             .first()
         )
-        if horizon_hari == 1 or len(daftar_tgl) == 1:
-            judul_periode = f"Prakiraan 1 Hari Ke Depan ({daftar_tgl[0]})"
-        else:
-            judul_periode = f"Prakiraan {horizon_hari} Hari Ke Depan ({daftar_tgl[0]} s.d. {daftar_tgl[-1]})"
+        judul_periode = (
+            f"Prakiraan 1 Hari Ke Depan ({daftar_tgl[0]})"
+            if horizon_hari == 1 or len(daftar_tgl) == 1
+            else f"Prakiraan {horizon_hari} Hari Ke Depan ({daftar_tgl[0]} s.d. {daftar_tgl[-1]})"
+        )
         sumber_cuaca = "Open-Meteo Real-Time"
     except Exception as err:
         st.warning(
-            f"⚠️ Tidak dapat mengambil data live Open-Meteo ({err}). "
-            "Menampilkan **proyeksi berbasis pola cuaca historis bulan berjalan** agar peta tetap tampil."
+            f"⚠️ {format_openmeteo_error(err)} Sebagai gantinya, peta menampilkan "
+            "**proyeksi berbasis pola cuaca historis bulan berjalan**."
         )
+        with st.expander("Detail teknis koneksi"):
+            st.code(str(err))
+
         target_bulan = date.today().month
-        base_proj = build_seasonal_projection(df_hist, target_bulan, 0.0, 1.0, 0.0, 0.0, 1.0)
+        base_proj = build_seasonal_projection(df_hist, target_bulan)
         base_proj["peluang_hotspot"] = predict_hotspot_proba(base_proj, artifacts)
         base_proj["peluang_persen"] = (base_proj["peluang_hotspot"] * 100).round(1)
 
@@ -627,19 +480,9 @@ with tab_prediksi:
         "<b>Catatan:</b> {catatan_representasi}"
     )
 
-    if admin_gdf is not None:
-        jenis_choropleth = st.radio(
-            "Jenis Choropleth Wilayah:",
-            options=["Choropleth Administratif (Kabupaten/Kota)", "Sub-Grid Choropleth 6×6 (0.33°×0.33°)"],
-            horizontal=True,
-        )
-    else:
-        jenis_choropleth = "Sub-Grid Choropleth 6×6 (0.33°×0.33°)"
-        st.info(
-            f"ℹ️ **Menggunakan Sub-Grid Choropleth 6×6 (0.33°×0.33°, ~37×37 km)** karena {admin_msg} "
-            f"Sumber cuaca aktif: **{sumber_cuaca}**."
-        )
-
+    jenis_choropleth = select_choropleth_mode(
+        admin_gdf, admin_msg, f"Sumber cuaca aktif: **{sumber_cuaca}**.", "jenis_choropleth_pred"
+    )
     if jenis_choropleth.startswith("Choropleth Administratif") and admin_gdf is not None:
         merged_gdf, table_wilayah = aggregate_peak_admin_by_date(df_fc, admin_gdf, th)
         geojson_data = merged_gdf.__geo_interface__
@@ -674,13 +517,7 @@ with tab_prediksi:
         )
 
         st.markdown(f"#### Peta Choropleth Risiko Kebakaran — *{judul_periode}*")
-        leg1, leg2, leg3, leg4, leg5 = st.columns(5)
-        leg1.markdown("🟢 **Rendah:** 0–24.9%")
-        leg2.markdown("🟡 **Waspada:** 25–49.9%")
-        leg3.markdown("🟠 **Siaga:** 50–75.9%")
-        leg4.markdown(f"🔴 **Bahaya:** ≥ {th*100:.0f}%")
-        leg5.markdown("⚪ **Tidak Ada Data / Laut**")
-
+        render_risk_legend(th)
         render_choropleth_map(
             geojson_data=geojson_data,
             tooltip_html=tooltip_choropleth,
@@ -721,10 +558,13 @@ with tab_prediksi:
         st.dataframe(tampil_wilayah, width="stretch", hide_index=True)
 
 
-# ============================================================
-# TAB 2: PETA RIWAYAT HISTORIS (HEATMAP + PENANDA)
-# ============================================================
-with tab_historis:
+def render_tab_historis(
+    df_hist: pd.DataFrame,
+    threshold: float,
+    land_coords: set[tuple[float, float]],
+    admin_gdf,
+    admin_msg: str,
+) -> None:
     st.subheader("Peta Riwayat Persebaran Titik Panas (Data Historis)")
 
     f1, f2, f3 = st.columns(3)
@@ -732,8 +572,7 @@ with tab_historis:
     with f1:
         tahun_pilih = st.multiselect("Pilih Tahun", options=daftar_tahun, default=daftar_tahun)
     with f2:
-        bulan_opsi = ["Semua Bulan"] + [NAMA_BULAN[m] for m in range(1, 13)]
-        bulan_pilih = st.selectbox("Pilih Bulan", options=bulan_opsi)
+        bulan_pilih = st.selectbox("Pilih Bulan", options=["Semua Bulan"] + [NAMA_BULAN[m] for m in range(1, 13)])
     with f3:
         status_filter = st.selectbox(
             "Filter Lokasi",
@@ -742,66 +581,91 @@ with tab_historis:
 
     if not tahun_pilih:
         st.warning("Pilih minimal satu tahun.")
-    else:
-        df_filt = df_hist[df_hist["tahun"].isin(tahun_pilih)].copy()
-        if bulan_pilih != "Semua Bulan":
-            b_num = [k for k, v in NAMA_BULAN.items() if v == bulan_pilih][0]
-            df_filt = df_filt[df_filt["bulan"] == b_num]
+        return
 
-        lokasi_hist = df_filt.groupby(["latitude", "longitude"], as_index=False).agg(
-            total_hotspot=("is_hotspot", "sum"),
-            total_hari=("is_hotspot", "count"),
-            suhu_rata=("temperature_2m_max", "mean"),
-            kelembapan_rata=("relative_humidity_2m_min", "mean"),
-            hujan_rata=("precipitation_sum", "mean"),
+    df_filt = df_hist[df_hist["tahun"].isin(tahun_pilih)].copy()
+    if bulan_pilih != "Semua Bulan":
+        b_num = [k for k, v in NAMA_BULAN.items() if v == bulan_pilih][0]
+        df_filt = df_filt[df_filt["bulan"] == b_num]
+
+    lokasi_hist = df_filt.groupby(["latitude", "longitude"], as_index=False).agg(
+        total_hotspot=("is_hotspot", "sum"),
+        total_hari=("is_hotspot", "count"),
+        suhu_rata=("temperature_2m_max", "mean"),
+        kelembapan_rata=("relative_humidity_2m_min", "mean"),
+        hujan_rata=("precipitation_sum", "mean"),
+    )
+
+    if status_filter == "Hanya Lokasi Pernah Hotspot":
+        lokasi_hist = lokasi_hist[lokasi_hist["total_hotspot"] > 0]
+    elif status_filter == "Hanya Lokasi Aman":
+        lokasi_hist = lokasi_hist[lokasi_hist["total_hotspot"] == 0]
+
+    h1, h2, h3, h4 = st.columns(4)
+    h1.metric("📍 Titik Pantau", f"{len(lokasi_hist)} Lokasi")
+    h2.metric("🔥 Total Hotspot", f"{int(lokasi_hist['total_hotspot'].sum()):,} Kejadian")
+    h3.metric("🌡️ Suhu Maks Rata-rata", f"{df_filt['temperature_2m_max'].mean():.1f} °C")
+    h4.metric("💧 Kelembapan Min Rata-rata", f"{df_filt['relative_humidity_2m_min'].mean():.1f} %")
+
+    if lokasi_hist.empty:
+        st.warning("Tidak ada lokasi yang cocok dengan filter yang dipilih.")
+        return
+
+    max_hotspot = max(int(lokasi_hist["total_hotspot"].max()), 1)
+    periode_tahun = str(tahun_pilih[0]) if len(tahun_pilih) == 1 else f"{min(tahun_pilih)}–{max(tahun_pilih)}"
+    periode_label = f"{periode_tahun} ({bulan_pilih})"
+
+    lokasi_hist["peluang_hotspot"] = (lokasi_hist["total_hotspot"].astype(float) / float(max_hotspot)).clip(0.0, 1.0)
+    lokasi_hist["peluang_persen"] = (lokasi_hist["peluang_hotspot"] * 100).round(1)
+    lokasi_hist["date"] = periode_label
+
+    tooltip_hist_choropleth = (
+        "<b>Wilayah:</b> {nama_wilayah}<br/>"
+        "<b>Pulau / Provinsi:</b> {nama_provinsi}<br/>"
+        "<b>Kategori Risiko Historis:</b> {kategori_risiko}<br/>"
+        "<b>Intensitas Relatif Rata-rata:</b> {risiko_rata_persen}%<br/>"
+        "<b>Intensitas Relatif Tertinggi:</b> {risiko_maks_persen}%<br/>"
+        "<b>Jumlah Titik Pantau:</b> {jumlah_titik} | <b>Titik Tinggi:</b> {jumlah_bahaya}<br/>"
+        "<b>Periode Data:</b> {tanggal_prediksi}<br/>"
+        "<b>Catatan:</b> {catatan_representasi}"
+    )
+
+    jenis_choropleth_hist = select_choropleth_mode(
+        admin_gdf, admin_msg, f"Periode aktif: **{periode_label}**.", "jenis_choropleth_hist"
+    )
+    if jenis_choropleth_hist.startswith("Choropleth Administratif") and admin_gdf is not None:
+        merged_hist_gdf, table_hist_wilayah = aggregate_regional_risk(
+            # pyrefly: ignore[unexpected-keyword]
+            lokasi_hist, admin_gdf, danger_threshold=threshold
+        )
+        geojson_hist = merged_hist_gdf.__geo_interface__
+    else:
+        geojson_hist, table_hist_wilayah = build_grid_choropleth_geojson(
+            lokasi_hist,
+            threshold=threshold,
+            land_coords=land_coords,
+            step_deg=2.0,
+            subdivide=6,
+            predict_fn=None,
+            include_ocean=False,
         )
 
-        st_l, w_l, r_l = [], [], []
-        for cnt in lokasi_hist["total_hotspot"]:
-            lbl, rgba = label_risiko_historis(int(cnt))
-            st_l.append(lbl)
-            w_l.append(rgba)
-            r_l.append(7500 + min(int(cnt), 40) * 650)
+    if table_hist_wilayah.empty:
+        st.warning("Tidak ada wilayah daratan dengan data historis yang valid untuk filter ini.")
+        return
 
-        lokasi_hist["status_risiko"] = st_l
-        lokasi_hist["warna"] = w_l
-        lokasi_hist["radius"] = r_l
-        lokasi_hist["bobot_heatmap"] = lokasi_hist["total_hotspot"].astype(float).clip(lower=0.01)
-        for c in ["suhu_rata", "kelembapan_rata", "hujan_rata"]:
-            lokasi_hist[c] = lokasi_hist[c].round(2)
-
-        if status_filter == "Hanya Lokasi Pernah Hotspot":
-            lokasi_hist = lokasi_hist[lokasi_hist["total_hotspot"] > 0]
-        elif status_filter == "Hanya Lokasi Aman":
-            lokasi_hist = lokasi_hist[lokasi_hist["total_hotspot"] == 0]
-
-        h1, h2, h3, h4 = st.columns(4)
-        h1.metric("📍 Titik Pantau", f"{len(lokasi_hist)} Lokasi")
-        h2.metric("🔥 Total Hotspot", f"{int(lokasi_hist['total_hotspot'].sum()):,} Kejadian")
-        h3.metric("🌡️ Suhu Maks Rata-rata", f"{df_filt['temperature_2m_max'].mean():.1f} °C")
-        h4.metric("💧 Kelembapan Min Rata-rata", f"{df_filt['relative_humidity_2m_min'].mean():.1f} %")
-
-        if not lokasi_hist.empty:
-            tooltip_hist = (
-                "<b>Status Historis:</b> {status_risiko}<br/>"
-                "<b>Koordinat:</b> {latitude}, {longitude}<br/>"
-                "<b>Total Kejadian Hotspot:</b> {total_hotspot} kali<br/>"
-                "<b>Suhu Maks Rata-rata:</b> {suhu_rata} °C<br/>"
-                "<b>Kelembapan Min Rata-rata:</b> {kelembapan_rata} %<br/>"
-                "<b>Curah Hujan Rata-rata:</b> {hujan_rata} mm/hari"
-            )
-            render_peta_risiko(
-                lokasi_hist,
-                weight_col="bobot_heatmap",
-                mode_tampilan=mode_peta,
-                tooltip_html=tooltip_hist,
-            )
+    st.markdown(f"#### Peta Choropleth Riwayat Kebakaran — *{periode_label}*")
+    render_risk_legend(threshold)
+    render_choropleth_map(
+        geojson_data=geojson_hist,
+        tooltip_html=tooltip_hist_choropleth,
+        center_lat=0.0,
+        center_lon=107.5,
+        zoom=4.9,
+    )
 
 
-# ============================================================
-# TAB 3: POLA MUSIM & KONDISI CUACA (HEATMAP KALENDER)
-# ============================================================
-with tab_pola:
+def render_tab_pola(df_hist: pd.DataFrame) -> None:
     st.subheader("Kapan Kebakaran Lahan Paling Sering Terjadi?")
     st.caption(
         "Heatmap kalender di bawah memudahkan Anda melihat **bulan dan tahun** yang paling sering "
@@ -809,11 +673,7 @@ with tab_pola:
     )
 
     pivot_hm = df_hist.pivot_table(
-        index="tahun",
-        columns="bulan",
-        values="is_hotspot",
-        aggfunc="sum",
-        fill_value=0,
+        index="tahun", columns="bulan", values="is_hotspot", aggfunc="sum", fill_value=0
     )
     pivot_hm.columns = [NAMA_BULAN_SINGKAT[m] for m in pivot_hm.columns]
 
@@ -875,10 +735,7 @@ with tab_pola:
     st.dataframe(pd.DataFrame(comp_rows), width="stretch", hide_index=True)
 
 
-# ============================================================
-# TAB 4: SIMULASI PREDIKSI AI 1 TITIK LOKASI
-# ============================================================
-with tab_simulasi:
+def render_tab_simulasi(artifacts: dict, coords_list: tuple[tuple[float, float], ...]) -> None:
     st.subheader("Uji Prediksi AI untuk Kondisi Cuaca Tertentu")
     st.markdown(
         "Pilih lokasi pantau dan atur parameter cuaca untuk melihat langsung hasil prediksi "
@@ -923,8 +780,77 @@ with tab_simulasi:
     }])
 
     prob = float(predict_hotspot_proba(sample_df, artifacts)[0])
-    lbl_status, _ = label_risiko_proba(prob, artifacts["threshold"])
+    lbl_status = label_risiko_proba(prob, artifacts["threshold"])
 
     st.markdown(f"### Hasil Prediksi AI: **{lbl_status}** — Peluang Hotspot **{prob * 100:.1f}%**")
     st.progress(min(max(prob, 0.0), 1.0))
-    st.caption(f"Ambang batas klasifikasi 'Bahaya' dari tuning 5-Fold CV model: {artifacts['threshold']*100:.0f}%")
+    st.caption(f"Ambang batas klasifikasi 'Bahaya' dari tuning 5-Fold CV model: {artifacts['threshold'] * 100:.0f}%")
+
+
+# ============================================================
+# 6. ENTRYPOINT APLIKASI
+# ============================================================
+
+
+def main() -> None:
+    st.title("🔥 Peta & Prediksi Risiko Kebakaran Lahan (Prediksi-Kobong)")
+    st.markdown(
+        "Pantau **prediksi titik panas masa depan** menggunakan model **AI 5-Fold Deep Learning**, "
+        "dilengkapi **peta Choropleth wilayah**, peta riwayat hotspot, pola musim, dan simulasi cuaca."
+    )
+
+    if not download_drive_assets():
+        st.error(
+            "Aset utama belum lengkap. Pastikan `.streamlit/secrets.toml` bagian `[gdrive]` "
+            "berisi `dataset_id`, `feature_columns_id`, `imputer_medians_id`, `scaler_id`, dan `dl_mlp_id`."
+        )
+        st.stop()
+
+    if not DATA_PATH.exists():
+        st.error(f"Dataset tidak ditemukan di `{DATA_PATH}`.")
+        st.stop()
+
+    df_hist = load_historical_data()
+    artifacts = load_ai_artifacts()
+    if artifacts is None:
+        st.error("Gagal memuat model `models/dl_mlp_5fold.pt` atau artefak preprocessing.")
+        st.stop()
+
+    coords_list = tuple(
+        sorted({(float(r.latitude), float(r.longitude)) for r in df_hist[["latitude", "longitude"]].drop_duplicates().itertuples()})
+    )
+    soil_hist_map = df_hist.groupby(["latitude", "longitude"], as_index=False)[[
+        "soil_moisture_0_to_7cm_mean",
+        "soil_moisture_7_to_28cm_mean",
+    ]].mean()
+    land_coords = {
+        (round(float(r.latitude), 4), round(float(r.longitude), 4))
+        for r in soil_hist_map[soil_hist_map["soil_moisture_0_to_7cm_mean"] > 0].itertuples()
+    }
+    land_coords_tuple = tuple(sorted(land_coords))
+    admin_gdf, admin_msg = load_administrative_boundaries(SPATIAL_DIR)
+
+    render_sidebar(artifacts["threshold"])
+
+    tab_prediksi, tab_historis, tab_pola, tab_simulasi = st.tabs([
+        "🔮 Prediksi Masa Depan (AI)",
+        "🗺️ Peta Riwayat (2019–2026)",
+        "📊 Pola Musim & Cuaca",
+        "🧪 Cek Cuaca Sendiri",
+    ])
+
+    with tab_prediksi:
+        render_tab_prediksi(df_hist, artifacts, soil_hist_map, land_coords, land_coords_tuple, admin_gdf, admin_msg)
+
+    with tab_historis:
+        render_tab_historis(df_hist, artifacts["threshold"], land_coords, admin_gdf, admin_msg)
+
+    with tab_pola:
+        render_tab_pola(df_hist)
+
+    with tab_simulasi:
+        render_tab_simulasi(artifacts, coords_list)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,12 +1,3 @@
-# %% [markdown]
-# # 04. Deep Learning Design — Tabular MLP (PyTorch CUDA + RAPIDS 5-Fold CV)
-# Jalankan di Google Colab dengan Runtime **GPU (T4 / L4 / A100)**.
-# Jika `cudf` / `cuml` belum terpasang di Colab, jalankan cell instalasi berikut:
-# ```bash
-# !pip install --extra-index-url=https://pypi.nvidia.com cudf-cu12 cuml-cu12
-# ```
-
-# %%
 import time
 from pathlib import Path
 

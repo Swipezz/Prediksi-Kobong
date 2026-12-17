@@ -1,4 +1,3 @@
-
 import pandas as pd
 import numpy as np
 import matplotlib.pyplot as plt
@@ -14,13 +13,9 @@ sns.set_theme(style="whitegrid")
 plt.rcParams['figure.figsize'] = (10, 6)
 plt.rcParams['figure.dpi'] = 100
 
-# Lokasi root proyek
 BASE_DIR = Path(__file__).resolve().parent.parent
-
-# Lokasi dataset
 DATA_PATH = BASE_DIR / "data" / "processed" / "dataset_gabungan.csv"
 
-# Folder penyimpanan hasil EDA
 OUTPUT_DIR = BASE_DIR / "reports" / "figures"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -108,7 +103,6 @@ for p in ax.patches:
 
 plt.tight_layout()
 
-# Simpan grafik
 output_file = OUTPUT_DIR / "eda_1_distribusi_kelas.png"
 
 plt.savefig(
@@ -196,7 +190,6 @@ else:
 
     plt.tight_layout()
 
-    # Simpan grafik
     output_file = OUTPUT_DIR / "eda_2_boxplot_suhu.png"
 
     plt.savefig(
@@ -209,7 +202,6 @@ else:
 
     print(f"Grafik disimpan: {output_file}")
 
-    # Ringkasan median suhu
     print("\nMedian Suhu Maksimum:")
 
     median_temperature = (
@@ -254,7 +246,6 @@ else:
 
     plt.tight_layout()
 
-    # Simpan grafik
     output_file = OUTPUT_DIR / "eda_3_heatmap_korelasi.png"
 
     plt.savefig(

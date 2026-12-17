@@ -1,4 +1,3 @@
-
 import pandas as pd
 import numpy as np
 import warnings
@@ -207,8 +206,6 @@ if target_distribution[1] == 0:
 
 print("\n5. MEMBAGI DATA SECARA KRONOLOGIS")
 
-# Minimal jumlah hotspot pada setiap dataset.
-# Tujuannya agar evaluasi setiap split memiliki kelas positif.
 MIN_POSITIVES_PER_SPLIT = 10
 
 # Mengelompokkan data berdasarkan tanggal.
@@ -290,7 +287,6 @@ for train_end_idx in range(1, n_dates - 1):
             - cumulative_positives[val_end_idx]
         )
 
-        # Setiap split wajib memiliki hotspot.
         if (
             train_positive < MIN_POSITIVES_PER_SPLIT
             or val_positive < MIN_POSITIVES_PER_SPLIT
@@ -298,7 +294,6 @@ for train_end_idx in range(1, n_dates - 1):
         ):
             continue
 
-        # Jumlah baris pada setiap split.
         train_rows = cumulative_rows[train_end_idx]
 
         val_rows = (
@@ -311,22 +306,18 @@ for train_end_idx in range(1, n_dates - 1):
             - cumulative_rows[val_end_idx]
         )
 
-        # Proporsi berdasarkan jumlah tanggal.
         date_ratios = np.array([
             train_end_idx,
             val_end_idx - train_end_idx,
             n_dates - val_end_idx
         ]) / n_dates
 
-        # Proporsi berdasarkan jumlah baris.
         row_ratios = np.array([
             train_rows,
             val_rows,
             test_rows
         ]) / total_rows
 
-        # Memilih pembagian yang paling mendekati
-        # proporsi 70:15:15.
         date_error = np.abs(
             date_ratios - target_ratios
         ).sum()
@@ -357,11 +348,9 @@ if best_split is None:
 
 train_end_idx, val_end_idx = best_split
 
-# Menentukan tanggal akhir setiap split.
 train_end_date = unique_dates[train_end_idx - 1]
 val_end_date = unique_dates[val_end_idx - 1]
 
-# Membagi berdasarkan tanggal.
 train_mask = df["date"] <= train_end_date
 
 val_mask = (
@@ -375,7 +364,6 @@ df_train = df.loc[train_mask].copy()
 df_val = df.loc[val_mask].copy()
 df_test = df.loc[test_mask].copy()
 
-# Memisahkan fitur dan target.
 X_train = df_train[feature_cols].reset_index(drop=True)
 y_train = df_train[target_col].reset_index(drop=True)
 
@@ -385,13 +373,11 @@ y_val = df_val[target_col].reset_index(drop=True)
 X_test = df_test[feature_cols].reset_index(drop=True)
 y_test = df_test[target_col].reset_index(drop=True)
 
-# Memastikan dataset tidak kosong.
 if X_train.empty or X_val.empty or X_test.empty:
     raise ValueError(
         "Salah satu dataset hasil splitting kosong."
     )
 
-# Memastikan tanggal tidak tumpang tindih.
 train_dates = set(df_train["date"])
 val_dates = set(df_val["date"])
 test_dates = set(df_test["date"])
@@ -468,7 +454,6 @@ print(f"Train      : {len(train_dates):,}")
 print(f"Validation : {len(val_dates):,}")
 print(f"Test       : {len(test_dates):,}")
 
-# Peringatan jika tidak ada hotspot pada split
 for name, split_df in [
     ("Train", df_train),
     ("Validation", df_val),
@@ -500,11 +485,8 @@ print(
     })
 )
 
-# Median dihitung hanya dari training data
 train_medians = X_train.median()
 
-# Jika suatu fitur seluruhnya kosong di Train,
-# median tidak dapat digunakan untuk imputasi.
 if train_medians.isna().any():
     invalid_features = train_medians[
         train_medians.isna()
@@ -515,7 +497,6 @@ if train_medians.isna().any():
         f"{invalid_features}"
     )
 
-# Imputasi ketiga dataset dengan median Train
 X_train = X_train.fillna(train_medians)
 X_val = X_val.fillna(train_medians)
 X_test = X_test.fillna(train_medians)
@@ -540,13 +521,11 @@ print("\n8. STANDARDISASI DATA")
 
 scaler = StandardScaler()
 
-# Fit hanya pada Train
 X_train_scaled = pd.DataFrame(
     scaler.fit_transform(X_train),
     columns=feature_cols
 )
 
-# Validation dan Test hanya menggunakan transform
 X_val_scaled = pd.DataFrame(
     scaler.transform(X_val),
     columns=feature_cols
@@ -608,7 +587,6 @@ X_train_balanced, y_train_balanced = (
     )
 )
 
-# Memastikan tipe data
 X_train_balanced = pd.DataFrame(
     X_train_balanced,
     columns=feature_cols

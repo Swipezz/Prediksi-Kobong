@@ -1,8 +1,3 @@
-# %% [markdown]
-# # 03. Model Design Baseline ML — Decision Tree (RAPIDS cuML + 5-Fold CV)
-# Jalankan di Google Colab dengan Runtime **GPU (T4 / L4 / A100)**.
-
-# %%
 import time
 from pathlib import Path
 

@@ -1,8 +1,3 @@
-# %% [markdown]
-# # 03. Model Design Advanced ML — SVM RBF & MLP (RAPIDS cuML + PyTorch GPU, 5-Fold CV)
-# Jalankan setelah `03_model_design_baseline_ml.py`.
-
-# %%
 import time
 from pathlib import Path
 
